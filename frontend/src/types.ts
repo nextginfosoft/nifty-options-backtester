@@ -367,3 +367,54 @@ export interface Live {
   vix?: number;
   as_of?: string;
 }
+
+export interface PositionRule {
+  name: string;
+  kind: "profit" | "loss" | "time";
+  threshold_pct?: number;
+  remaining_pct?: number;
+  limit_sessions?: number;
+  remaining_sessions?: number;
+  dte?: number;
+}
+
+export interface PositionView {
+  trade_id: string;
+  strategy: string;
+  lots: number;
+  units: number;
+  entry_date: string;
+  entry_time_ist: string | null;
+  expiry_date: string;
+  dte: number;
+  days_held: number;
+  legs: Leg[];
+  entry_credit: number;
+  entry_spot: number | null;
+  entry_vix: number | null;
+  max_profit: number;
+  max_loss: number;
+  fees_est: number;
+  capital: { used: number; source: "zerodha" | "max_risk"; note: string | null; pct_of_account: number | null };
+  pnl: {
+    gross_if_closed: number;
+    fees_est: number;
+    net_if_closed: number;
+    mark: number;
+    pct_of_credit: number | null;
+    pct_of_margin: number | null;
+    pct_of_account: number | null;
+  } | null;
+  rules: PositionRule[];
+  nearest_rule: PositionRule | null;
+  gauge: { stop: number; target: number | null; max_profit: number; now: number | null };
+}
+
+export interface PositionSnapshot {
+  ok: boolean;
+  as_of: string;
+  spot?: number | null;
+  quotes: { ok: boolean; reason?: string };
+  trades: PositionView[];
+  account?: { equity: number; initial_capital: number; capital_used: number; capital_free: number; pct_used: number | null };
+}

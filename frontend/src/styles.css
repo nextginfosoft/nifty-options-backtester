@@ -248,3 +248,18 @@ svg .ch-be { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .sw.ch-zone-part { background: var(--chart-amber); }
 .sw.ch-zone-loss { background: var(--chart-red); }
 svg .ch-dot-spot { fill: var(--text); stroke: var(--surface); stroke-width: 3; }
+
+/* live position card */
+.pos-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin: 10px 0 14px; }
+.mini { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.mini .label { color: var(--muted); font-size: 12px; }
+.mini .value { font-size: 20px; font-weight: 650; margin-top: 2px; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.mini .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.mini .sub.warn { color: var(--warn); }
+.gauge { margin: 4px 0 12px; }
+.gauge-track { position: relative; height: 12px; border-radius: 999px; background: var(--surface-2); }
+.gauge-fill { position: absolute; top: 0; bottom: 0; background: var(--good); opacity: 0.85; }
+.gauge-fill.bad { background: var(--bad); }
+.gauge-zero { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--chart-axis); transform: translateX(-1px); }
+.gauge-now { position: absolute; top: -4px; width: 14px; height: 20px; border-radius: 4px; background: var(--text); border: 2px solid var(--surface); transform: translateX(-7px); }
+.gauge-labels { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; }

@@ -109,6 +109,15 @@ class KiteFeed:
         except Exception as exc:  # noqa: BLE001
             raise self._wrap(exc)
 
+    def margin_estimate(self, legs: List[Tuple[date, float, str, str]], quantity: int) -> float:
+        adapter = self._adapter()
+        try:
+            return adapter.basket_margin(legs, quantity)
+        except Exception as exc:  # noqa: BLE001
+            if exc.__class__.__name__ in ("TokenException", "PermissionException"):
+                raise FeedError("Kite token expired")
+            raise FeedError(f"margin request failed ({exc.__class__.__name__})")
+
 
 class ServerData:
     """Read-only view of the dashboard's cached daily market data (previous completed session)."""
