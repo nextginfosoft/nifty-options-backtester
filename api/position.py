@@ -11,7 +11,7 @@ import time
 from datetime import date
 from typing import Any, Dict, List, Optional
 
-from api import live_pnl
+from api import live_pnl, scenarios
 from api.autotrader import AUTO_JOURNAL, FeedError, fees_for, trading_days_held
 from config import WeeklyBacktestConfig
 
@@ -80,7 +80,7 @@ def _rules(t: Dict[str, Any], captured: Optional[float], held: int, dte: int) ->
 
 
 def view(t: Dict[str, Any], live: Optional[Dict[str, Any]], margin: Dict[str, Any], account_equity: float,
-         today: date) -> Dict[str, Any]:
+         today: date, spot: Optional[float] = None) -> Dict[str, Any]:
     units = int(t["lots"]) * int(t["lot_size"])
     credit = float(t["entry_credit"])
     credit_total = round(credit * units, 2)
@@ -108,6 +108,13 @@ def view(t: Dict[str, Any], live: Optional[Dict[str, Any]], margin: Dict[str, An
                       "pct_of_credit": captured,
                       "pct_of_margin": round(net / used * 100, 2) if used else None,
                       "pct_of_account": round(net / account_equity * 100, 2) if account_equity else None}
+    out["whatif"] = None
+    if live and live.get("ok") and spot:
+        try:
+            ev = t.get("entry_vix")
+            out["whatif"] = scenarios.build(live["legs"], credit, units, float(spot), max(dte, 0), float(ev) / 100 if ev else None)
+        except Exception:  # noqa: BLE001 - the table is a nicety; never break the card over it
+            out["whatif"] = None
     r = _rules(t, captured, held, dte)
     out.update(rules=r["rules"], nearest_rule=r["nearest"],
                gauge={"stop": round(-credit_total * r["stop_pct"] / 100, 2),
@@ -137,8 +144,28 @@ def snapshot(autotrader: Any, now: Any) -> Dict[str, Any]:
         live = live_pnl.evaluate_trade(t, data["legs"], data["spot"], now.date()) if data else None
         margin = margin_for(autotrader.feed, t)
         total_used += float(margin["used"])
-        out["trades"].append(view(t, live, margin, equity, now.date()))
+        out["trades"].append(view(t, live, margin, equity, now.date(), data.get("spot") if data else None))
     out["account"] = {"equity": equity, "initial_capital": float(summary["initial_capital"]),
                       "capital_used": round(total_used, 2), "capital_free": round(equity - total_used, 2),
                       "pct_used": round(total_used / equity * 100, 2) if equity else None}
     return out
+
+
+MAX_POINTS = 480
+
+
+def history(ledger: Any, trade_id: str) -> Dict[str, Any]:
+    """The trade's profit-if-closed through time (one point a minute while the market was open), thinned for drawing."""
+    ticks = ledger.list_pnl_ticks(AUTO_JOURNAL, trade_id)
+    if not ticks:
+        return {"points": [], "stats": None}
+    best = max(ticks, key=lambda x: x["pnl"])
+    worst = min(ticks, key=lambda x: x["pnl"])
+    keep = set(range(0, len(ticks), max(len(ticks) // MAX_POINTS, 1)))
+    keep |= {len(ticks) - 1, ticks.index(best), ticks.index(worst)}
+    points = [{"at": ticks[i]["at"], "pnl": ticks[i]["pnl"], "spot": ticks[i]["spot"]} for i in sorted(keep)]
+    days = sorted({x["at"][:10] for x in ticks})
+    return {"points": points,
+            "stats": {"count": len(ticks), "first_at": ticks[0]["at"], "last_at": ticks[-1]["at"], "days": days,
+                      "best": {"pnl": best["pnl"], "at": best["at"]}, "worst": {"pnl": worst["pnl"], "at": worst["at"]},
+                      "now": ticks[-1]["pnl"]}}

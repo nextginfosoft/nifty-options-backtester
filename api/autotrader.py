@@ -538,7 +538,21 @@ class AutoTrader:
                                   f"Cannot manage the open position: live quotes unavailable ({exc}). Exits are paused until quotes return.")
             return
         for t in live:
+            self._record_pnl_tick(t, now, snap, quotes["legs"])
             self._evaluate_exit(t, now, snap, quotes["legs"])
+
+    def _record_pnl_tick(self, t: Dict[str, Any], now: datetime, snap: Dict[str, float], q: Dict[LegKey, Dict[str, Any]]) -> None:
+        """Keep one point a minute of the open trade's profit-if-closed, for the intraday chart. Never affects trading."""
+        try:
+            expiry = date.fromisoformat(t["expiry_date"])
+            keys = [(expiry, float(l["strike"]), l["option_type"]) for l in t["legs"]]
+            if any(k not in q for k in keys):
+                return
+            debit, _ = self._exit_fills(t, keys, q)
+            pnl = (float(t["entry_credit"]) - debit) * t["lots"] * t["lot_size"]
+            self.ledger.add_pnl_tick(AUTO_JOURNAL, t["trade_id"], now.isoformat(timespec="seconds"), snap.get("spot"), snap.get("vix"), pnl)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("P&L tick not recorded: %s", exc.__class__.__name__)
 
     def _exit_decision(self, t: Dict[str, Any], now: datetime, snap: Dict[str, float], q: Dict[LegKey, Dict[str, Any]],
                        *, persist: bool) -> Dict[str, Any]:

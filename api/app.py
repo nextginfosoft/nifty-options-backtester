@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from api import auth, autologin, autotrader, broker_routes, credentials_routes, datarefresh, routes_auto, routes_ledger, server
 from api.autotrader import AutoTrader, KiteFeed, ServerData
 from api import backup as backup_mod
+from api import digest as digest_mod
 from api.backup import BackupService
 from api.notify import Notifier
 from api.credentials import CredentialError, CredentialStore
@@ -55,8 +56,9 @@ def create_app(settings: Optional[Settings] = None, load_market: Optional[bool] 
         refresher = asyncio.create_task(datarefresh.scheduler()) if run_scheduler else None
         trader = asyncio.create_task(autotrader.scheduler(app)) if run_scheduler else None
         backups = asyncio.create_task(backup_mod.scheduler(app)) if run_scheduler else None
+        digests = asyncio.create_task(digest_mod.scheduler(app)) if run_scheduler else None
         yield
-        for t in (task, sched, refresher, trader, backups):
+        for t in (task, sched, refresher, trader, backups, digests):
             if t and not t.done():
                 t.cancel()
 

@@ -408,6 +408,7 @@ export interface PositionView {
   rules: PositionRule[];
   nearest_rule: PositionRule | null;
   gauge: { stop: number; target: number | null; max_profit: number; now: number | null };
+  whatif: WhatIf | null;
 }
 
 export interface PositionSnapshot {
@@ -417,4 +418,26 @@ export interface PositionSnapshot {
   quotes: { ok: boolean; reason?: string };
   trades: PositionView[];
   account?: { equity: number; initial_capital: number; capital_used: number; capital_free: number; pct_used: number | null };
+}
+
+export interface WhatIf {
+  rows: { move_pct: number; spot: number; pnl_now: number; pnl_expiry: number }[];
+  theta_per_day: number | null;
+  spot: number;
+  legs_fitted: number;
+  legs: number;
+  note: string;
+}
+
+export interface PnlHistory {
+  points: { at: string; pnl: number; spot: number | null }[];
+  stats: { count: number; first_at: string; last_at: string; days: string[]; best: { pnl: number; at: string }; worst: { pnl: number; at: string }; now: number } | null;
+}
+
+export interface DigestStatus {
+  enabled: boolean;
+  configured: boolean;
+  send_at: string;
+  last_sent_day: string | null;
+  last_error: string | null;
 }

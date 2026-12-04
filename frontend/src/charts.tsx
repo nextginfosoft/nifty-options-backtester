@@ -280,3 +280,46 @@ export function PositionRange({ trade, spot }: { trade: Pick<Trade, "legs" | "en
     </div>
   );
 }
+
+export interface HistoryPoint {
+  at: string;
+  pnl: number;
+}
+
+/** Profit-if-closed through the trade's life, one point per minute while the market was open. Day starts are marked. */
+export function PnlHistoryChart({ points: pts }: { points: HistoryPoint[] }) {
+  return (
+    <Sized>
+      {(w) => {
+        const h = 180;
+        const f = frame(w, h, 12, 22);
+        const [a, b] = range(pts.map((p) => p.pnl));
+        const x = (i: number) => f.left + (pts.length === 1 ? 0 : (i / (pts.length - 1)) * (w - f.left - f.right));
+        const y = (v: number) => f.top + ((b - v) / (b - a || 1)) * (h - f.top - f.bottom);
+        const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.pnl).toFixed(1)}`).join(" ");
+        const area = `${line} L${x(pts.length - 1).toFixed(1)},${y(0).toFixed(1)} L${x(0).toFixed(1)},${y(0).toFixed(1)} Z`;
+        const last = pts[pts.length - 1];
+        const starts = pts.map((p, i) => ({ i, day: p.at.slice(0, 10) })).filter((d, k, arr) => k === 0 || d.day !== arr[k - 1].day);
+        const hi = pts.reduce((m, p, i) => (p.pnl > pts[m].pnl ? i : m), 0);
+        const lo = pts.reduce((m, p, i) => (p.pnl < pts[m].pnl ? i : m), 0);
+        return (
+          <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Profit if closed, minute by minute; now ${rupees(last.pnl)}, best ${rupees(pts[hi].pnl)}, worst ${rupees(pts[lo].pnl)}`}>
+            <Axis f={f} lo={a} hi={b} ticks={niceTicks(a, b)} />
+            {starts.map((d) => (
+              <g key={d.day}>
+                {d.i > 0 ? <line x1={x(d.i)} x2={x(d.i)} y1={f.top} y2={h - f.bottom} className="ch-grid" strokeDasharray="3 3" /> : null}
+                <text x={Math.min(x(d.i) + 4, w - 40)} y={h - 6} className="ch-tick">{d.day.slice(5)}</text>
+              </g>
+            ))}
+            <path d={area} className="ch-area-blue" />
+            <path d={line} className="ch-line-blue" />
+            <circle cx={x(hi)} cy={y(pts[hi].pnl)} r={4} className="ch-dot-blue"><title>{`Best ${rupees(pts[hi].pnl)} · ${pts[hi].at.replace("T", " ").slice(0, 16)}`}</title></circle>
+            <circle cx={x(lo)} cy={y(pts[lo].pnl)} r={4} className="ch-dot-red"><title>{`Worst ${rupees(pts[lo].pnl)} · ${pts[lo].at.replace("T", " ").slice(0, 16)}`}</title></circle>
+            <circle cx={x(pts.length - 1)} cy={y(last.pnl)} r={5} className="ch-dot-spot" />
+            <text x={Math.min(x(pts.length - 1), w - f.right)} y={y(last.pnl) - 11} textAnchor="end" className="ch-label">{rupees(last.pnl)}</text>
+          </svg>
+        );
+      }}
+    </Sized>
+  );
+}
