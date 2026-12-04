@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, useApi } from "./api";
-import type { AlertStatus, BackupStatus } from "./types";
+import type { AlertStatus, BackupStatus, DigestStatus } from "./types";
 import { Card, ErrorText, Pill } from "./ui";
 
 type Reply = AlertStatus & { ok?: boolean; detail?: string };
@@ -12,9 +12,10 @@ function when(iso: string | null): string {
 export default function AlertSettings() {
   const view = useApi<AlertStatus>("/api/auto/alerts", 30000);
   const backup = useApi<BackupStatus>("/api/auto/backup", 60000);
+  const digest = useApi<DigestStatus>("/api/auto/digest", 60000);
   const [token, setToken] = useState("");
   const [chat, setChat] = useState("");
-  const [busy, setBusy] = useState<"save" | "detect" | "test" | "remove" | "backup" | null>(null);
+  const [busy, setBusy] = useState<"save" | "detect" | "test" | "remove" | "backup" | "digest" | "digestsend" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -32,6 +33,7 @@ export default function AlertSettings() {
       else if (text) setMessage(text);
       view.reload();
       backup.reload();
+      digest.reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -144,6 +146,33 @@ export default function AlertSettings() {
         >
           {busy === "backup" ? "Backing up…" : "Back up now"}
         </button>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <strong>Daily summary</strong>{" "}
+        <Pill tone={digest.data?.enabled ? "good" : "warn"}>{digest.data?.enabled ? "On" : "Off"}</Pill>
+        <p className="note" style={{ margin: "6px 0" }}>
+          One message at 16:35 IST on trading days: what the trader did, the open position and its profit, capital used, the account, and
+          the next entry check. {digest.data?.last_sent_day ? `Last sent for ${digest.data.last_sent_day}.` : "Not sent yet."}
+          {digest.data && !digest.data.configured ? " Set up Telegram above first." : ""}
+          {digest.data?.last_error ? ` Last problem: ${digest.data.last_error}` : ""}
+        </p>
+        <div className="actions" style={{ marginTop: 0 }}>
+          <button
+            type="button"
+            disabled={busy !== null || !digest.data}
+            onClick={() => void run("digest", "/api/auto/digest", "PUT", { enabled: !digest.data?.enabled }, () => null)}
+          >
+            {digest.data?.enabled ? "Turn off" : "Turn on"}
+          </button>
+          <button
+            type="button"
+            disabled={busy !== null || !v?.configured}
+            onClick={() => void run("digestsend", "/api/auto/digest/send", "POST", {}, (r) => (r.ok ? "Summary sent. Check Telegram." : null))}
+          >
+            {busy === "digestsend" ? "Sending…" : "Send summary now"}
+          </button>
+        </div>
       </div>
     </Card>
   );

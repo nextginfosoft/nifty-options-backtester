@@ -1,6 +1,7 @@
-import { PositionRange } from "./charts";
+import { useApi } from "./api";
+import { PnlHistoryChart, PositionRange } from "./charts";
 import { humanize, inr, inrShort, pct, pctSigned, tone } from "./format";
-import type { PositionSnapshot, PositionView } from "./types";
+import type { PnlHistory, PositionSnapshot, PositionView, WhatIf } from "./types";
 import { Card, Empty, Pill, Row } from "./ui";
 
 /** Stop-loss on the left, profit target (or maximum profit) on the right, a marker where the trade is now. */
@@ -24,6 +25,57 @@ function Gauge({ g }: { g: PositionView["gauge"] }) {
         <span className="muted">0</span>
         <span className="good">{g.target == null ? "Max profit" : "Target"} {inrShort(hi)}</span>
       </div>
+    </div>
+  );
+}
+
+function WhatIfTable({ w }: { w: WhatIf }) {
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="mini-title">What if Nifty moves</div>
+      <p className="note" style={{ margin: "2px 0 6px" }}>
+        {w.theta_per_day != null ? `Time passing earns about ${inr(w.theta_per_day)} a day if Nifty stays near ${Math.round(w.spot).toLocaleString("en-IN")}. ` : ""}
+        Profit before fees.
+      </p>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Nifty move</th><th className="right">Level</th><th className="right">Profit now (est.)</th><th className="right">At expiry</th></tr></thead>
+          <tbody>
+            {w.rows.map((r) => (
+              <tr key={r.move_pct} className={r.move_pct === 0 ? "row-now" : ""}>
+                <td>{r.move_pct === 0 ? "Now" : `${r.move_pct > 0 ? "+" : ""}${r.move_pct}%`}</td>
+                <td className="num right">{Math.round(r.spot).toLocaleString("en-IN")}</td>
+                <td className={`num right ${tone(r.pnl_now)}`}>{inr(r.pnl_now)}</td>
+                <td className={`num right ${tone(r.pnl_expiry)}`}>{inr(r.pnl_expiry)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="note" style={{ marginBottom: 0 }}>{w.note}</p>
+    </div>
+  );
+}
+
+function History({ tradeId }: { tradeId: string }) {
+  const h = useApi<PnlHistory>(`/api/auto/position/history?trade_id=${encodeURIComponent(tradeId)}`, 60000);
+  const s = h.data?.stats;
+  const at = (iso: string) => iso.replace("T", " ").slice(5, 16);
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="mini-title">Profit through the trade</div>
+      {!h.data || !s ? (
+        <Empty>History starts when the market is next open: one point a minute is recorded from now on.</Empty>
+      ) : (
+        <>
+          <PnlHistoryChart points={h.data.points} />
+          <p className="note" style={{ margin: 0 }}>
+            Best <span className={tone(s.best.pnl)}>{inr(s.best.pnl)}</span> ({at(s.best.at)}) · worst{" "}
+            <span className={tone(s.worst.pnl)}>{inr(s.worst.pnl)}</span> ({at(s.worst.at)}) · {s.count} readings over {s.days.length} day{s.days.length === 1 ? "" : "s"}.
+            Profit if closed at the bid/ask, before fees.
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -89,6 +141,10 @@ function Position({ v, snap }: { v: PositionView; snap: PositionSnapshot }) {
       <Gauge g={v.gauge} />
 
       <PositionRange trade={{ legs: v.legs, entry_credit: v.entry_credit }} spot={snap.spot} />
+
+      <History tradeId={v.trade_id} />
+      {v.whatif ? <WhatIfTable w={v.whatif} /> : <p className="note">The what-if table appears when live prices are available.</p>}
+
 
       <Row k="Exit rules">{ruleLine(v)}</Row>
       <Row k="Time">

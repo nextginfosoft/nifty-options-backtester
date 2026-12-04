@@ -121,6 +121,39 @@ async def position(request: Request) -> Dict[str, Any]:
     return await run_in_threadpool(pos.snapshot, _at(request), server.now_ist())
 
 
+@router.get("/position/history")
+async def position_history(request: Request, trade_id: str = Query(..., min_length=1, max_length=40)) -> Dict[str, Any]:
+    """Minute-by-minute profit-if-closed of an auto trade, for the intraday chart."""
+    from api import position as pos
+    return pos.history(request.app.state.ledger, trade_id)
+
+
+class DigestIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/digest")
+async def digest_status(request: Request) -> Dict[str, Any]:
+    from api import digest
+    return digest.status(request.app.state.ledger, request.app.state.notifier)
+
+
+@router.put("/digest")
+async def digest_set(body: DigestIn, request: Request) -> Dict[str, Any]:
+    from api import digest
+    request.app.state.ledger.kv_set(digest.KV_ENABLED, "1" if body.enabled else "0")
+    return digest.status(request.app.state.ledger, request.app.state.notifier)
+
+
+@router.post("/digest/send")
+async def digest_send(request: Request) -> Dict[str, Any]:
+    """Send today's summary to Telegram now (does not count as the day's scheduled one)."""
+    from api import digest
+    ok, detail, text = await run_in_threadpool(digest.send_now, _at(request), request.app.state.notifier, server.now_ist(), mark_sent=False)
+    return {"ok": ok, "detail": detail if not ok else "Summary sent", "text": text,
+            **digest.status(request.app.state.ledger, request.app.state.notifier)}
+
+
 @router.get("/evidence")
 async def evidence(request: Request) -> Dict[str, Any]:
     """Closed auto trades summarised honestly (with an error bar once there are enough) next to the backtest claims."""

@@ -75,6 +75,15 @@ CREATE TABLE IF NOT EXISTS auto_events (
     data_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_auto_events_day ON auto_events(day, id);
+CREATE TABLE IF NOT EXISTS pnl_ticks (
+    journal_id TEXT NOT NULL,
+    trade_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    spot REAL,
+    vix REAL,
+    pnl REAL NOT NULL,
+    PRIMARY KEY (journal_id, trade_id, at)
+);
 CREATE TABLE IF NOT EXISTS daily_log (
     journal_id TEXT NOT NULL REFERENCES journals(journal_id),
     log_date TEXT NOT NULL,
@@ -320,6 +329,19 @@ class Ledger:
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------ settings + auto-trader timeline
+    # ------------------------------------------------------------------ intraday P&L history
+    def add_pnl_tick(self, journal_id: str, trade_id: str, at: str, spot: Optional[float], vix: Optional[float], pnl: float) -> None:
+        """One minute's profit-if-closed for an open trade (gross, at the bid/ask exit prices)."""
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO pnl_ticks (journal_id, trade_id, at, spot, vix, pnl) VALUES (?,?,?,?,?,?)",
+                      (journal_id, trade_id, at, spot, vix, round(float(pnl), 2)))
+
+    def list_pnl_ticks(self, journal_id: str, trade_id: str) -> List[Dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute("SELECT at, spot, vix, pnl FROM pnl_ticks WHERE journal_id=? AND trade_id=? ORDER BY at",
+                             (journal_id, trade_id)).fetchall()
+        return [dict(r) for r in rows]
+
     def kv_get(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self._conn() as c:
             row = c.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
