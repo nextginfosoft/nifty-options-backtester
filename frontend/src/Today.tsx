@@ -1,8 +1,7 @@
 import { useApi } from "./api";
-import { humanize, inr, num, pct, tone } from "./format";
-import type { AccountStatus, AlertStatus, AutoEvent, AutoStatus, BackupStatus, BrokerStatus, Health, Live, LiveTrades } from "./types";
-import { PositionRange } from "./charts";
-import type { Trade } from "./types";
+import { inr, num, pct, tone } from "./format";
+import type { AccountStatus, AlertStatus, AutoEvent, AutoStatus, BackupStatus, BrokerStatus, Health, Live, PositionSnapshot } from "./types";
+import LivePosition from "./LivePosition";
 import { Card, Empty, Pill, Row, Stat } from "./ui";
 
 type Level = "bad" | "warn";
@@ -62,9 +61,7 @@ export default function Today({ health }: { health: Health | null }) {
 
   const s = status.data;
   const open = s?.open_trades ?? [];
-  const live = useApi<LiveTrades>(open.length > 0 ? "/api/trades/live?journal_id=AUTO" : null, 30000);
-
-  const openRows = useApi<{ trades: Trade[] }>(open.length > 0 ? "/api/trades?journal_id=AUTO&status=open" : null, 60000);
+  const position = useApi<PositionSnapshot>(open.length > 0 ? "/api/auto/position" : null, 30000);
 
   const loaded = !!(s && health);
   const items = loaded ? attention(s, health, broker.data, alerts.data, backup.data) : [];
@@ -123,42 +120,7 @@ export default function Today({ health }: { health: Health | null }) {
         <Stat label="Open positions" value={String(open.length)} sub={s ? `${s.lots} lots per trade` : undefined} />
       </section>
 
-      <Card title={`Open position (${open.length})`} actions={<a className="button" href="#auto">Details</a>}>
-        {open.length === 0 ? (
-          <Empty>No open position. The next entry check is {nextEntryCheck()}.</Empty>
-        ) : (
-          open.map((t) => {
-            const lv = live.data?.trades.find((x) => x.trade_id === t.trade_id);
-            const captured = lv?.ok ? lv.pct_credit_captured : null;
-            return (
-              <div key={t.trade_id} className="position">
-                <div className="position-head">
-                  <strong>{t.trade_id}</strong> <span className="muted">{humanize(t.strategy)} · entered {t.entry_date} · expires {t.expiry_date}</span>
-                </div>
-                {openRows.data?.trades.find((x) => x.trade_id === t.trade_id) ? (
-                  <PositionRange trade={openRows.data.trades.find((x) => x.trade_id === t.trade_id)!} spot={live.data?.spot ?? (quotes.data?.ok ? quotes.data.spot : null)} />
-                ) : null}
-                {lv?.ok ? (
-                  <>
-                    <div className="position-pnl">
-                      <span className={`big num ${tone(lv.unrealized_exit)}`}>{inr(lv.unrealized_exit)}</span>
-                      <span className="muted"> if closed now · mark {inr(lv.unrealized_mark)}</span>
-                    </div>
-                    {captured != null ? (
-                      <div className="meter-wrap" title={`${pct(captured)} of the credit captured`}>
-                        <div className="meter"><div className={`meter-fill ${captured < 0 ? "bad" : ""}`} style={{ width: `${Math.min(Math.max(captured, 0), 100)}%` }} /></div>
-                        <span className="muted">{pct(captured)} of credit captured (exit target is set by the rules)</span>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="muted">{lv?.reason ?? live.data?.reason ?? "Waiting for live quotes…"}</div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </Card>
+      <LivePosition snap={position.data} count={open.length} nextCheck={nextEntryCheck()} />
 
       <Card title="Latest decisions" actions={<a className="button" href="#auto">Full timeline</a>}>
         {(events.data?.events.length ?? 0) === 0 ? (

@@ -94,3 +94,32 @@ def test_option_symbols_from_chain_round_trip_through_quotes():
     sym = a.optionchain({"strikecount": 1, "timestamp": ts})["data"]["optionsChain"][0]["symbol"]
     r = a.quotes({"symbols": sym})
     assert r["s"] == "ok" and r["d"][0]["n"] == sym and r["d"][0]["v"]["lp"] == 100.0
+
+
+def test_basket_margin_asks_the_calculator_for_the_exact_legs_and_places_nothing():
+    k = FakeKite()
+    seen = {}
+
+    def margins(orders, consider_positions=True, mode=None):
+        seen.update(orders=orders, consider=consider_positions)
+        return {"initial": {"total": 195500.5}, "final": {"total": 180000.0}}
+
+    k.basket_order_margins = margins
+    a = KiteFyersAdapter(kite=k)
+    legs = [(k.w1, 25000.0, "PE", "SELL"), (k.w1, 24900.0, "PE", "BUY")]
+    assert a.basket_margin(legs, 975) == 195500.5
+    assert seen["consider"] is False                                    # this trade alone, not the whole account
+    assert [(o["exchange"], o["transaction_type"], o["quantity"], o["product"]) for o in seen["orders"]] == \
+        [("NFO", "SELL", 975, "NRML"), ("NFO", "BUY", 975, "NRML")]
+    assert seen["orders"][0]["tradingsymbol"].endswith("25000PE")
+    assert not hasattr(k, "place_order")                                # the fake has no order call: none was made
+
+
+def test_basket_margin_refuses_unknown_legs_and_empty_answers():
+    k = FakeKite()
+    k.basket_order_margins = lambda orders, consider_positions=True, mode=None: {"initial": {"total": 0}}
+    a = KiteFyersAdapter(kite=k)
+    with pytest.raises(LookupError):
+        a.basket_margin([(k.w1, 12345.0, "PE", "SELL")], 65)
+    with pytest.raises(ValueError):
+        a.basket_margin([(k.w1, 25000.0, "PE", "SELL")], 65)

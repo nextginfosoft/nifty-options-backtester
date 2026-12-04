@@ -114,6 +114,13 @@ async def alerts_save(body: AlertsIn, request: Request) -> Dict[str, Any]:
     return request.app.state.notifier.status()
 
 
+@router.get("/position")
+async def position(request: Request) -> Dict[str, Any]:
+    """Live position card: capital used (Zerodha margin estimate), profit in several terms, risk, exit-rule distances."""
+    from api import position as pos
+    return await run_in_threadpool(pos.snapshot, _at(request), server.now_ist())
+
+
 @router.get("/evidence")
 async def evidence(request: Request) -> Dict[str, Any]:
     """Closed auto trades summarised honestly (with an error bar once there are enough) next to the backtest claims."""

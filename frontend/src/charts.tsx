@@ -182,7 +182,7 @@ interface Tag {
 }
 
 /** Where Nifty sits against the strikes of an open credit spread / iron condor, with break-evens. */
-export function PositionRange({ trade, spot }: { trade: Trade; spot: number | null | undefined }) {
+export function PositionRange({ trade, spot }: { trade: Pick<Trade, "legs" | "entry_credit">; spot: number | null | undefined }) {
   const pick = (type: "PE" | "CE", action: "SELL" | "BUY") => trade.legs.find((l) => l.option_type === type && l.action === action)?.strike;
   const shortP = pick("PE", "SELL");
   const longP = pick("PE", "BUY");

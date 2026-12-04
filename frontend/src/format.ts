@@ -21,3 +21,13 @@ export const nowIST = (): string =>
 
 export const tone = (n: number | null | undefined): "good" | "bad" | "" =>
   n == null || n === 0 ? "" : n > 0 ? "good" : "bad";
+
+/** Compact rupees for chart labels: ₹1.9L, ₹13.7k. */
+export const inrShort = (n: number | null | undefined): string => {
+  if (n == null) return "–";
+  const a = Math.abs(n);
+  const body = a >= 100000 ? `${(a / 100000).toFixed(a >= 1000000 ? 1 : 2)}L` : a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : `${Math.round(a)}`;
+  return `${n < 0 ? "-" : ""}₹${body}`;
+};
+
+export const pctSigned = (n: number | null | undefined, d = 1): string => (n == null ? "–" : `${n > 0 ? "+" : ""}${n.toFixed(d)}%`);

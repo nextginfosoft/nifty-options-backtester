@@ -121,6 +121,27 @@ class KiteFyersAdapter:
         spot = (raw.get("NSE:NIFTY 50") or {}).get("last_price")
         return {"spot": spot, "legs": out}
 
+    def basket_margin(self, legs: List[Tuple[date, float, str, str]], quantity: int) -> float:
+        """Margin Zerodha asks for these exact legs as one basket (spread benefit included).
+
+        ``legs`` is (expiry, strike, "CE"/"PE", "BUY"/"SELL"); ``quantity`` is units per leg (lots x lot size).
+        Read-only: this is the margin calculator, it places nothing. Existing positions are ignored so the figure
+        is for this trade alone. Raises when Kite refuses or an instrument is not listed (callers fall back).
+        """
+        symbol_for = {(r["expiry"], float(r["strike"]), r["instrument_type"]): r["tradingsymbol"] for r in self._nfo_nifty()}
+        orders = []
+        for expiry, strike, opt_type, action in legs:
+            sym = symbol_for.get((expiry, float(strike), opt_type))
+            if not sym:
+                raise LookupError("instrument not listed")
+            orders.append({"exchange": "NFO", "tradingsymbol": sym, "transaction_type": action, "variety": "regular",
+                           "product": "NRML", "order_type": "MARKET", "quantity": int(quantity), "price": 0})
+        res = self._kite.basket_order_margins(orders, consider_positions=False) or {}
+        total = (res.get("initial") or {}).get("total") or (res.get("final") or {}).get("total")
+        if not total or float(total) <= 0:
+            raise ValueError("no margin in the answer")
+        return float(total)
+
     def optionchain(self, data: Dict[str, Any]) -> Dict[str, Any]:
         """Fyers ``optionchain`` for NIFTY.
 
