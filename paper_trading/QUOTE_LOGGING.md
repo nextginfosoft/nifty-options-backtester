@@ -197,3 +197,22 @@ reference numbers from the owner's earlier analysis. This script does not re-der
 Linger is enabled, so it runs without a login session. Output: `logs/quote_logger.log`.
 Check: `systemctl --user list-timers nifty-quote-logger.timer`, `tail logs/quote_logger.log`,
 `wc -l paper_trading/tracker/QUOTE_LOG.csv` (about 61 rows per snapshot).
+
+## Intraday session (added 2026-12-09)
+
+Purpose: collect real bid/ask through the whole trading day, so a same-day strategy can be tested on real prices. The rules for that test are drafted in `docs/preregistration_intraday.md` (draft until the owner approves it). Still log-only: no orders, no credentials.
+
+```bash
+# one intraday snapshot, appends only 09:20-15:25 IST on trading days
+.venv/bin/python scripts/log_option_quotes.py --session intraday
+
+# whole day: waits for 09:20 IST, snapshots every 5 minutes, stops after 15:25 IST
+nohup scripts/run_intraday_logger.sh &
+```
+
+- Writes `paper_trading/tracker/INTRADAY_QUOTE_LOG.csv` (separate from the 11:00-13:00 `QUOTE_LOG.csv`). Same columns. `in_window` still means "inside 11:00-13:00".
+- Expiries logged: `near` (the nearest weekly expiry on or after today, DTE 0 on expiry day) and `next`.
+- Size: about 64 rows per snapshot, about 75 snapshots a day, so roughly 5,000 rows (about 1 MB) a day. Commit the file after each week so it is not lost.
+- Cron (UTC machine; 09:20-15:25 IST is 03:50-09:55 UTC): `*/5 3-9 * * 1-5  cd <repo> && .venv/bin/python scripts/log_option_quotes.py --session intraday >> logs/intraday_logger.log 2>&1`. Ticks outside the session exit 3 before any HTTP request.
+- Log from one machine per day (the dedupe key is per file).
+- Each run makes at most 4 HTTP requests with about 1 s between them. Do not run it faster than every 5 minutes.
