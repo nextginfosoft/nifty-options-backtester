@@ -43,6 +43,7 @@ from utils.market_clock import is_market_hours, market_day_gate
 logger = logging.getLogger(__name__)
 
 AUTO_JOURNAL = "AUTO"
+SUG_WEEKLY_JOURNAL, SUG_INTRADAY_JOURNAL = "SUGW", "SUGI"     # suggest-then-approve paper tracks (separate accounts)
 DEFAULT_LOTS, MIN_LOTS, MAX_LOTS = 15, 1, 30
 ENTRY_FROM, ENTRY_UNTIL = time(11, 5), time(12, 55)
 EXPIRY_BACKSTOP = time(15, 15)
@@ -55,6 +56,7 @@ MIN_MID_FOR_CHECK = 10.0
 DD_PAUSE_PCT = 15.0               # pause new entries at this drawdown (the repo's pause rule)
 MAX_CONSECUTIVE_ERRORS = 5
 DATA_MAX_AGE_DAYS = 6
+SUGGESTION_MAX_CREDIT_DRIFT = 0.25   # approve refuses when the live credit differs from the suggested one by more than this
 RISK_FREE = 0.065
 
 KV_ENABLED, KV_PAUSED, KV_LOTS = "auto.enabled", "auto.paused_reason", "auto.lots"
@@ -212,17 +214,62 @@ def _strategy_for(name: str, lots: int, lot_size: int):
 
 
 # ------------------------------------------------------------------------------------ engine
+class SuggestionError(Exception):
+    """A suggestion cannot be approved (expired, already decided, market moved, position open). The message is shown to the user."""
+
+
 class AutoTrader:
+    """The automatic paper trader. With ``approval=True`` it never opens a position by itself: it records a
+    suggestion that a person approves or rejects, and manages the exits of what was approved. Each instance has
+    its own journal (account), settings keys and event timeline, so tracks never mix."""
+
+    # entry schedule (subclasses and tracks override these)
+    entry_from, entry_until = ENTRY_FROM, ENTRY_UNTIL
+    entry_weekdays: Tuple[int, ...] = (0, 1)
+    default_lots = DEFAULT_LOTS
+    suggestion_minutes: Optional[int] = None        # None: a suggestion lives until the entry window closes
+    risk_cap_pct: Optional[float] = None            # cap lots so the maximum loss stays within this share of the account
+    schedule_info = {"entry_days": "Mon, Tue", "entry_window": "11:05-12:55 IST"}
+
     def __init__(self, ledger, feed, data, *, lot_size: int = 65, initial_capital: float = 2_500_000.0,
-                 regime_fn: Optional[Callable[[float], str]] = None):
+                 regime_fn: Optional[Callable[[float], str]] = None, journal_id: str = AUTO_JOURNAL,
+                 kv_prefix: str = "auto", approval: bool = False, label: str = "",
+                 notify: Optional[Callable[[str], Any]] = None):
         self.ledger, self.feed, self.data = ledger, feed, data
         self.lot_size, self.initial_capital = lot_size, initial_capital
         self.regime_fn = regime_fn or (lambda vix: "")
+        self.journal_id, self.kv_prefix, self.approval, self.label = journal_id, kv_prefix, approval, label
+        self.notify = notify
         self._lock = threading.RLock()
 
     # ---------------------------------------------------------------- settings
+    def _key(self, key: str) -> str:
+        return self.kv_prefix + key[4:] if key.startswith("auto.") else key
+
     def _kv(self, key: str, default: str = "") -> str:
-        return self.ledger.kv_get(key, default) or default
+        return self.ledger.kv_get(self._key(key), default) or default
+
+    def _kget(self, key: str) -> Optional[str]:
+        return self.ledger.kv_get(self._key(key))
+
+    def _kset(self, key: str, value: str) -> None:
+        self.ledger.kv_set(self._key(key), value)
+
+    def _kdel(self, key: str) -> None:
+        self.ledger.kv_delete(self._key(key))
+
+    def _has_event(self, day: str, code: str) -> bool:
+        return self.ledger.has_event(day, code, journal_id=self.journal_id)
+
+    # hooks a track can change -------------------------------------------------
+    def _pick_expiry(self, today: date, wc: WeeklyBacktestConfig) -> Tuple[Optional[date], int]:
+        return get_weekly_expiry_in_range(today, wc.min_dte_entry, wc.max_dte_entry)
+
+    def _pick_strategy(self, vix: float, ret5: Optional[float]) -> str:
+        return select_weekly_strategy_name(vix, ret5)
+
+    def _strategy_ok(self, strat: Any, spot: float, vix: float, row: Dict[str, Any]) -> bool:
+        return strat.should_enter(spot, vix, row) is TradeAction.ENTER
 
     @property
     def enabled(self) -> bool:
@@ -235,58 +282,61 @@ class AutoTrader:
     @property
     def lots(self) -> int:
         try:
-            return max(MIN_LOTS, min(MAX_LOTS, int(self._kv(KV_LOTS, str(DEFAULT_LOTS)))))
+            return max(MIN_LOTS, min(MAX_LOTS, int(self._kv(KV_LOTS, str(self.default_lots)))))
         except ValueError:
-            return DEFAULT_LOTS
+            return self.default_lots
 
     def _ensure_journal(self) -> None:
         try:
-            self.ledger.get_journal(AUTO_JOURNAL)
+            self.ledger.get_journal(self.journal_id)
         except Exception:  # noqa: BLE001 - NotFound
-            self.ledger.create_journal(AUTO_JOURNAL, "Auto paper trader", self.initial_capital, "weekly",
-                                       "Managed by the automatic paper trader. Do not edit by hand.")
+            self.ledger.create_journal(self.journal_id, self.label or "Auto paper trader", self.initial_capital, "weekly",
+                                       "Managed by the automatic paper trader. Do not edit by hand." if not self.approval else
+                                       "Suggest-then-approve paper track. Positions here were approved by hand; exits are automatic.")
 
     def _event(self, now: datetime, kind: str, code: str, message: str, trade_id: Optional[str] = None,
                data: Optional[Dict[str, Any]] = None) -> None:
-        self.ledger.add_event(now.isoformat(timespec="seconds"), kind, code, message, trade_id, _jsonable(data) if data else None)
+        msg = f"[{self.label}] {message}" if self.label else message
+        self.ledger.add_event(now.isoformat(timespec="seconds"), kind, code, msg, trade_id, _jsonable(data) if data else None,
+                              journal_id=self.journal_id)
 
     def enable(self, now: datetime, lots: Optional[int] = None) -> None:
         with self._lock:
             self._ensure_journal()
             if lots is not None:
                 self.set_lots(now, lots)
-            self.ledger.kv_set(KV_ENABLED, "1")
-            self.ledger.kv_set(KV_PAUSED, "")
-            self.ledger.kv_set(KV_ERRORS, "0")
-            self._event(now, "INFO", "ENABLED", f"Auto paper trader turned on ({self.lots} lots, journal {AUTO_JOURNAL})")
+            self._kset(KV_ENABLED, "1")
+            self._kset(KV_PAUSED, "")
+            self._kset(KV_ERRORS, "0")
+            self._event(now, "INFO", "ENABLED", f"Auto paper trader turned on ({self.lots} lots, journal {self.journal_id})")
 
     def disable(self, now: datetime) -> None:
         with self._lock:
-            self.ledger.kv_set(KV_ENABLED, "0")
-            open_n = len(self.ledger.list_trades(AUTO_JOURNAL, "open")) if self._journal_exists() else 0
+            self._kset(KV_ENABLED, "0")
+            open_n = len(self.ledger.list_trades(self.journal_id, "open")) if self._journal_exists() else 0
             self._event(now, "INFO", "DISABLED", "Auto paper trader turned off" + (
                 f". {open_n} open position(s) are no longer managed automatically" if open_n else ""))
 
     def pause(self, now: datetime, reason: str, message: Optional[str] = None) -> None:
         with self._lock:
-            self.ledger.kv_set(KV_PAUSED, reason)
+            self._kset(KV_PAUSED, reason)
             self._event(now, "PAUSE", reason, message or f"New entries paused ({reason}). Open positions are still managed.")
 
     def resume(self, now: datetime) -> None:
         with self._lock:
-            self.ledger.kv_set(KV_PAUSED, "")
-            self.ledger.kv_set(KV_ERRORS, "0")
+            self._kset(KV_PAUSED, "")
+            self._kset(KV_ERRORS, "0")
             self._event(now, "INFO", "RESUMED", "New entries resumed")
 
     def set_lots(self, now: datetime, lots: int) -> None:
         if not MIN_LOTS <= lots <= MAX_LOTS:
             raise ValueError(f"lots must be between {MIN_LOTS} and {MAX_LOTS}")
-        self.ledger.kv_set(KV_LOTS, str(lots))
+        self._kset(KV_LOTS, str(lots))
         self._event(now, "INFO", "LOTS", f"Lots per trade set to {lots}")
 
     def _journal_exists(self) -> bool:
         try:
-            self.ledger.get_journal(AUTO_JOURNAL)
+            self.ledger.get_journal(self.journal_id)
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -295,24 +345,31 @@ class AutoTrader:
     def tick_sync(self, now: datetime) -> None:
         """One pass of the schedule. Safe to call every minute; each step is guarded independently."""
         with self._lock:
-            self.ledger.kv_set(KV_LAST_TICK, now.isoformat(timespec="seconds"))
-            if not self.enabled:
+            self._kset(KV_LAST_TICK, now.isoformat(timespec="seconds"))
+            if self.approval:
+                try:
+                    self.expire_stale(now)
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("Suggestion expiry failed: %s", exc.__class__.__name__)
+            if not self.enabled and not (self.approval and self._journal_exists()):
                 return
             self._ensure_journal()
             failed = False
-            for name, step in (("settle", self._settle_expired), ("exits", self._manage_exits),
-                               ("entry", self._try_entry), ("daily_log", self._daily_log)):
+            steps = [("settle", self._settle_expired), ("exits", self._manage_exits)]
+            if self.enabled:
+                steps += [("entry", self._try_entry), ("daily_log", self._daily_log)]
+            for name, step in steps:
                 try:
                     step(now)
                 except Exception as exc:  # noqa: BLE001
                     failed = True
                     self._record_error(now, name, exc)
             if not failed:
-                self.ledger.kv_set(KV_ERRORS, "0")      # errors must be consecutive TICKS, so reset only on a clean tick
+                self._kset(KV_ERRORS, "0")      # errors must be consecutive TICKS, so reset only on a clean tick
 
     def _record_error(self, now: datetime, step: str, exc: Exception) -> None:
         n = int(self._kv(KV_ERRORS, "0") or 0) + 1
-        self.ledger.kv_set(KV_ERRORS, str(n))
+        self._kset(KV_ERRORS, str(n))
         logger.error("Auto trader step %s failed: %s", step, exc.__class__.__name__)
         self._event(now, "ERROR", "EXCEPTION", f"{step}: {exc.__class__.__name__}: {str(exc)[:160]}")
         if n >= MAX_CONSECUTIVE_ERRORS and not self.paused_reason:
@@ -326,7 +383,7 @@ class AutoTrader:
                     return
             except ValueError:
                 pass
-        self.ledger.kv_set(KV_NOQUOTE_AT + "." + code, now.isoformat(timespec="seconds"))
+        self._kset(KV_NOQUOTE_AT + "." + code, now.isoformat(timespec="seconds"))
         self._event(now, kind, code, message)
 
     # ---------------------------------------------------------------- entry
@@ -342,12 +399,14 @@ class AutoTrader:
         closed = market_day_gate(today)
         if closed:
             blocks.append({"code": "MARKET_CLOSED", "message": closed})
-        elif today.weekday() not in (0, 1):
+        elif today.weekday() not in self.entry_weekdays:
+            days = ", ".join(("Mon", "Tue", "Wed", "Thu", "Fri")[d] for d in self.entry_weekdays)
             blocks.append({"code": "WEEKDAY_NOT_ENTRY_DAY",
-                           "message": f"Weekly entries are Mon/Tue only (today is {today:%A})"})
-        if not (ENTRY_FROM <= now.time() <= ENTRY_UNTIL):
-            blocks.append({"code": "OUTSIDE_WINDOW", "message": "Entry checks run 11:05-12:55 IST"})
-        if self.ledger.list_trades(AUTO_JOURNAL, "open") if self._journal_exists() else []:
+                           "message": f"Entries are {days} only (today is {today:%A})"})
+        if not (self.entry_from <= now.time() <= self.entry_until):
+            blocks.append({"code": "OUTSIDE_WINDOW",
+                           "message": f"Entry checks run {self.entry_from:%H:%M}-{self.entry_until:%H:%M} IST"})
+        if self.ledger.list_trades(self.journal_id, "open") if self._journal_exists() else []:
             blocks.append({"code": "POSITION_OPEN", "message": "One open position at a time (phase 1 rule)"})
         if enforce_schedule and blocks:
             return skip(blocks[0]["code"], blocks[0]["message"], transient=blocks[0]["code"] == "OUTSIDE_WINDOW")
@@ -370,23 +429,23 @@ class AutoTrader:
             return skip("VIX_TOO_LOW", f"VIX {vix:.2f} is below the minimum {wc.min_vix_entry}", inputs=inputs)
         if vix > wc.max_vix_entry:
             return skip("VIX_TOO_HIGH", f"VIX {vix:.2f} is above the maximum {wc.max_vix_entry}", inputs=inputs)
-        expiry, dte = get_weekly_expiry_in_range(today, wc.min_dte_entry, wc.max_dte_entry)
+        expiry, dte = self._pick_expiry(today, wc)
         if expiry is None:
             return skip("NO_EXPIRY_IN_WINDOW", f"No weekly expiry within {wc.min_dte_entry}-{wc.max_dte_entry} DTE", inputs=inputs)
 
         ret5 = row.get("nifty_return_5d", None)
         if _isnan(ret5):
             ret5 = self.data.return_5d_fallback()
-        name = select_weekly_strategy_name(vix, None if _isnan(ret5) else ret5)
+        name = self._pick_strategy(vix, None if _isnan(ret5) else ret5)
         inputs.update(ret_5d=None if _isnan(ret5) else float(ret5), strategy=name, expiry=expiry, dte=dte)
         lots = self.lots
         strat = _strategy_for(name, lots, self.lot_size)
         row_dict = row.to_dict() if hasattr(row, "to_dict") else dict(row)
-        if strat.should_enter(spot, vix, row_dict) is not TradeAction.ENTER:
+        if not self._strategy_ok(strat, spot, vix, row_dict):
             return skip("STRATEGY_DECLINED", f"{name} declined entry (VIX {vix:.2f}, 5-day return "
                         f"{'n/a' if _isnan(ret5) else format(float(ret5), '.1%')})", inputs=inputs)
 
-        legs = strat.generate_legs(spot, vix, dte, RISK_FREE)
+        legs = strat.generate_legs(spot, vix, max(dte, 1), RISK_FREE)    # strikes need at least 1 day (expiry day itself is 0)
         keys: List[LegKey] = [(expiry, float(l.strike), l.option_type) for l in legs]
         try:
             quotes = self.feed.leg_quotes(keys)
@@ -416,6 +475,15 @@ class AutoTrader:
         if credit < MIN_NET_CREDIT:
             return skip("LOW_CREDIT", f"Net credit {credit:.2f} at bid/ask is below the minimum {MIN_NET_CREDIT}",
                         inputs=inputs, legs=fills)
+        width = max([abs(a["strike"] - b["strike"]) for a in fills if a["action"] == "SELL"
+                     for b in fills if b["action"] == "BUY" and b["option_type"] == a["option_type"]] or [0.0])
+        loss_per_lot = max(0.0, width - credit) * self.lot_size
+        if self.risk_cap_pct and loss_per_lot > 0:
+            cap_lots = int((self.initial_capital * self.risk_cap_pct / 100.0) // loss_per_lot)
+            if cap_lots < 1:
+                return skip("RISK_TOO_HIGH", f"One lot risks about {loss_per_lot:,.0f}, above the {self.risk_cap_pct:g}% account cap",
+                            inputs=inputs, legs=fills)
+            lots = min(lots, cap_lots)
         return {"decision": "ENTER", "code": "ENTER", "message": f"{name} {lots} lots, credit {credit:.2f} per unit",
                 "blocks": blocks, "strategy": name, "expiry": expiry, "dte": dte, "lots": lots,
                 "net_credit": credit, "legs": fills, "inputs": inputs, "transient": False}
@@ -430,57 +498,139 @@ class AutoTrader:
         if self._kv(KV_SETTLED_DAY) == day:
             return
         t = now.time()
-        if t < ENTRY_FROM:
+        if t < self.entry_from:
             return
-        if t > ENTRY_UNTIL:
+        if t > self.entry_until:
             # The window closed while a transient problem kept blocking the entry: say so once and stop for today.
             transient = ("NO_QUOTES", "NO_LIQUIDITY", "WIDE_SPREAD", "DATA_LOADING", "STALE_DATA")
-            if not self.ledger.has_event(day, "ENTER") and any(self.ledger.has_event(day, c) for c in transient):
+            if not self._has_event(day, "ENTER") and any(self._has_event(day, c) for c in transient):
                 self._event(now, "SKIP", "GAVE_UP", "Entry window closed with the entry still blocked by a transient problem")
-                self.ledger.kv_set(KV_SETTLED_DAY, day)
+                self._kset(KV_SETTLED_DAY, day)
             return
         if self.paused_reason:
-            if not self.ledger.has_event(day, "PAUSED_SKIP"):
+            if not self._has_event(day, "PAUSED_SKIP"):
                 self._event(now, "SKIP", "PAUSED_SKIP", f"Entries are paused ({self.paused_reason})")
-            self.ledger.kv_set(KV_SETTLED_DAY, day)
+            self._kset(KV_SETTLED_DAY, day)
             return
-        summary = self.ledger.summary(AUTO_JOURNAL)
+        summary = self.ledger.summary(self.journal_id)
         if summary["account_dd_pct"] >= DD_PAUSE_PCT:
             self.pause(now, "DRAWDOWN", f"Drawdown {summary['account_dd_pct']}% reached the {DD_PAUSE_PCT:.0f}% pause rule")
-            self.ledger.kv_set(KV_SETTLED_DAY, day)
+            self._kset(KV_SETTLED_DAY, day)
             return
 
         plan = self.plan_entry(now, enforce_schedule=True)
         if plan["decision"] == "ENTER":
-            self._open_position(plan, now)
-            self.ledger.kv_set(KV_SETTLED_DAY, day)
+            if self.approval:
+                self._create_suggestion(plan, now)
+            else:
+                self._open_position(plan, now)
+            self._kset(KV_SETTLED_DAY, day)
             return
         code = plan["code"]
         if plan.get("transient"):
-            if not self.ledger.has_event(day, code):
-                self._event(now, "SKIP", code, plan["message"] + " (will retry until 12:55)", data=plan.get("inputs"))
+            if not self._has_event(day, code):
+                self._event(now, "SKIP", code, plan["message"] + f" (will retry until {self.entry_until:%H:%M})", data=plan.get("inputs"))
             return
         self._event(now, "SKIP", code, plan["message"], data={"inputs": plan.get("inputs"), "legs": plan.get("legs")})
-        self.ledger.kv_set(KV_SETTLED_DAY, day)
+        self._kset(KV_SETTLED_DAY, day)
 
-    def _open_position(self, plan: Dict[str, Any], now: datetime) -> None:
+    def _open_position(self, plan: Dict[str, Any], now: datetime, note: str = "AUTO paper entry: shorts filled at bid, longs at ask") -> str:
         inputs, legs, lots = plan["inputs"], plan["legs"], plan["lots"]
         units = lots * self.lot_size
         widths = [abs(a["strike"] - b["strike"]) for a in legs if a["action"] == "SELL"
                   for b in legs if b["action"] == "BUY" and b["option_type"] == a["option_type"]]
         risk = max(0.0, (max(widths) if widths else 0.0) - plan["net_credit"]) * units
-        trade = self.ledger.open_trade(AUTO_JOURNAL, {
+        trade = self.ledger.open_trade(self.journal_id, {
             "strategy": plan["strategy"], "entry_date": now.date().isoformat(),
             "entry_time_ist": now.strftime("%H:%M"), "expiry_date": plan["expiry"].isoformat(),
             "legs": [{k: f[k] for k in ("action", "strike", "option_type", "entry_price")} for f in legs],
             "lots": lots, "lot_size": self.lot_size, "entry_vix": inputs["vix"], "entry_spot": inputs["spot"],
             "regime": plan["strategy"], "capital_deployed": round(risk, 2),
-            "notes": "AUTO paper entry: shorts filled at bid, longs at ask"})
+            "notes": note})
         obj, strat = self._trade_obj(trade, inputs["spot"], inputs["vix"], plan["dte"], None)
         self._save_tracker(trade["trade_id"], build_tracker(obj))
         self._event(now, "ENTRY", "ENTER", f"Entered {plan['strategy']} {trade['trade_id']}: {lots} lots, credit "
                     f"{plan['net_credit']:.2f}/unit, expiry {plan['expiry']}", trade["trade_id"],
                     {"inputs": inputs, "legs": legs, "max_loss_rupees": round(risk, 2)})
+        return trade["trade_id"]
+
+    # ---------------------------------------------------------------- suggest-then-approve
+    def _suggestion_expiry(self, now: datetime) -> datetime:
+        if self.suggestion_minutes:
+            return now + timedelta(minutes=self.suggestion_minutes)
+        return datetime.combine(now.date(), self.entry_until, tzinfo=now.tzinfo)
+
+    def _create_suggestion(self, plan: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+        units = plan["lots"] * self.lot_size
+        legs = plan["legs"]
+        widths = [abs(a["strike"] - b["strike"]) for a in legs if a["action"] == "SELL"
+                  for b in legs if b["action"] == "BUY" and b["option_type"] == a["option_type"]]
+        plan = dict(plan, max_loss_rupees=round(max(0.0, (max(widths) if widths else 0.0) - plan["net_credit"]) * units, 2),
+                    max_profit_rupees=round(plan["net_credit"] * units, 2), units=units)
+        expires = self._suggestion_expiry(now)
+        sug = self.ledger.add_suggestion(self.journal_id, now.isoformat(timespec="seconds"),
+                                         expires.isoformat(timespec="seconds"), _jsonable(plan))
+        self._event(now, "SUGGEST", "SUGGESTED",
+                    f"Suggested {plan['strategy']} {plan['lots']} lots, credit {plan['net_credit']:.2f}/unit, expiry {plan['expiry']}. "
+                    f"Approve before {expires:%H:%M} IST", data={"suggestion_id": sug["id"], "legs": legs})
+        if self.notify is not None:
+            try:
+                leg_txt = "; ".join(f"{l['action']} {int(l['strike'])}{l['option_type']} @ {l['entry_price']}" for l in legs)
+                self.notify(f"[Nifty paper] {self.label} suggestion\n{plan['strategy'].replace('_', ' ')}, {plan['lots']} lots, expiry {plan['expiry']}\n"
+                            f"{leg_txt}\nCredit {plan['net_credit']:.2f}/unit · max profit {plan['max_profit_rupees']:,.0f} · max loss {plan['max_loss_rupees']:,.0f}\n"
+                            f"Approve in the dashboard (Suggestions tab) before {expires:%H:%M} IST. Nothing happens unless you approve.")
+            except Exception:  # noqa: BLE001 - an alert problem must never block a suggestion
+                pass
+        return sug
+
+    def expire_stale(self, now: datetime) -> None:
+        for sug in self.ledger.list_suggestions(self.journal_id, "PENDING"):
+            if now >= datetime.fromisoformat(sug["expires_at"]) and self.ledger.decide_suggestion(
+                    sug["id"], "EXPIRED", now.isoformat(timespec="seconds"), note="not approved in time"):
+                self._event(now, "INFO", "SUGGESTION_EXPIRED", f"Suggestion #{sug['id']} expired without a decision")
+
+    def approve_suggestion(self, suggestion_id: int, now: datetime) -> Dict[str, Any]:
+        """Open the paper position for a pending suggestion, at FRESH bid/ask prices. Refuses when the market has moved."""
+        with self._lock:
+            sug = self.ledger.get_suggestion(suggestion_id)
+            if sug is None or sug["journal_id"] != self.journal_id:
+                raise SuggestionError("Suggestion not found")
+            if sug["status"] != "PENDING":
+                raise SuggestionError(f"This suggestion was already {sug['status'].lower()}")
+            if now >= datetime.fromisoformat(sug["expires_at"]):
+                self.ledger.decide_suggestion(suggestion_id, "EXPIRED", now.isoformat(timespec="seconds"), note="not approved in time")
+                raise SuggestionError("This suggestion has expired. A new one appears at the next entry check")
+            closed = market_day_gate(now.date())
+            if closed or not (EXIT_FROM <= now.time() <= EXIT_UNTIL):
+                raise SuggestionError("The market is closed, so there are no live prices to fill at")
+            self._ensure_journal()
+            if self.ledger.list_trades(self.journal_id, "open"):
+                raise SuggestionError("A paper position is already open on this track (one at a time)")
+            fresh = self.plan_entry(now, enforce_schedule=False)
+            if fresh["decision"] != "ENTER":
+                raise SuggestionError(f"The market has moved and the trade is no longer valid: {fresh['message']}")
+            old, new = sug["plan"], fresh
+            sig = lambda p: sorted((l["action"], float(l["strike"]), l["option_type"]) for l in p["legs"])  # noqa: E731
+            if sig(old) != sig(new):
+                raise SuggestionError("The market has moved and the strikes would now be different. Wait for the next suggestion")
+            drift = abs(new["net_credit"] - old["net_credit"]) / max(old["net_credit"], 1e-9)
+            if drift > SUGGESTION_MAX_CREDIT_DRIFT:
+                raise SuggestionError(f"The credit moved from {old['net_credit']:.2f} to {new['net_credit']:.2f} per unit "
+                                      f"({drift:.0%}), more than the {SUGGESTION_MAX_CREDIT_DRIFT:.0%} allowed. Not filled")
+            trade_id = self._open_position(new, now, note=f"APPROVED paper entry (suggestion #{suggestion_id}): shorts at bid, longs at ask")
+            self.ledger.decide_suggestion(suggestion_id, "APPROVED", now.isoformat(timespec="seconds"), trade_id=trade_id,
+                                          note=f"filled at credit {new['net_credit']:.2f} (suggested {old['net_credit']:.2f})")
+            return _jsonable({"trade_id": trade_id, "net_credit": new["net_credit"], "suggested_credit": old["net_credit"],
+                              "lots": new["lots"]})
+
+    def reject_suggestion(self, suggestion_id: int, now: datetime) -> None:
+        with self._lock:
+            sug = self.ledger.get_suggestion(suggestion_id)
+            if sug is None or sug["journal_id"] != self.journal_id:
+                raise SuggestionError("Suggestion not found")
+            if not self.ledger.decide_suggestion(suggestion_id, "REJECTED", now.isoformat(timespec="seconds"), note="rejected by user"):
+                raise SuggestionError(f"This suggestion was already {sug['status'].lower()}")
+            self._event(now, "INFO", "SUGGESTION_REJECTED", f"Suggestion #{suggestion_id} rejected")
 
     # ---------------------------------------------------------------- position objects for the repo's exit policy
     def _trade_obj(self, t: Dict[str, Any], spot: float, vix: float, dte: int,
@@ -504,10 +654,10 @@ class AutoTrader:
         return obj, strat
 
     def _save_tracker(self, trade_id: str, tracker: WeeklyExitTracker) -> None:
-        self.ledger.kv_set(KV_TRACKER + trade_id, json.dumps(asdict(tracker)))
+        self._kset(KV_TRACKER + trade_id, json.dumps(asdict(tracker)))
 
     def _load_tracker(self, trade_id: str, fallback: Trade) -> WeeklyExitTracker:
-        raw = self.ledger.kv_get(KV_TRACKER + trade_id)
+        raw = self._kget(KV_TRACKER + trade_id)
         try:
             return WeeklyExitTracker(**json.loads(raw)) if raw else build_tracker(fallback)
         except (TypeError, ValueError):
@@ -515,7 +665,7 @@ class AutoTrader:
 
     # ---------------------------------------------------------------- exits
     def _manage_exits(self, now: datetime) -> None:
-        trades = self.ledger.list_trades(AUTO_JOURNAL, "open")
+        trades = self.ledger.list_trades(self.journal_id, "open")
         if not trades:
             return
         today = now.date()
@@ -550,7 +700,7 @@ class AutoTrader:
                 return
             debit, _ = self._exit_fills(t, keys, q)
             pnl = (float(t["entry_credit"]) - debit) * t["lots"] * t["lot_size"]
-            self.ledger.add_pnl_tick(AUTO_JOURNAL, t["trade_id"], now.isoformat(timespec="seconds"), snap.get("spot"), snap.get("vix"), pnl)
+            self.ledger.add_pnl_tick(self.journal_id, t["trade_id"], now.isoformat(timespec="seconds"), snap.get("spot"), snap.get("vix"), pnl)
         except Exception as exc:  # noqa: BLE001
             logger.warning("P&L tick not recorded: %s", exc.__class__.__name__)
 
@@ -569,7 +719,7 @@ class AutoTrader:
         update_tracker(tracker, obj, snap["spot"])
         if persist:
             self._save_tracker(t["trade_id"], tracker)
-        equity = self.ledger.summary(AUTO_JOURNAL)["account_equity"]
+        equity = self.ledger.summary(self.journal_id)["account_equity"]
         held = trading_days_held(date.fromisoformat(t["entry_date"]), today)
         should_exit, reason = check_weekly_exit(
             config=WeeklyBacktestConfig(), trade=obj, tracker=tracker, spot=snap["spot"], vix=snap["vix"], dte=dte,
@@ -614,7 +764,7 @@ class AutoTrader:
         """What the exit rules would do to each open position right now, on live prices. Records and closes nothing."""
         with self._lock:
             today = now.date()
-            trades = self.ledger.list_trades(AUTO_JOURNAL, "open") if self._journal_exists() else []
+            trades = self.ledger.list_trades(self.journal_id, "open") if self._journal_exists() else []
             in_session = not market_day_gate(today) and EXIT_FROM <= now.time() <= EXIT_UNTIL
             out: Dict[str, Any] = {"ok": True, "in_session": in_session, "as_of": now.isoformat(timespec="seconds"),
                                    "auto_enabled": self.enabled, "trades": []}
@@ -656,10 +806,10 @@ class AutoTrader:
     def _finish(self, t: Dict[str, Any], now: datetime, debit: float, reason: str, how: str, data: Dict[str, Any],
                 exit_day: date, exit_time: str) -> None:
         fees = fees_for(t["entry_credit"], len(t["legs"]), t["lots"], t["lot_size"])
-        closed = self.ledger.close_trade(AUTO_JOURNAL, t["trade_id"], exit_debit=debit, exit_reason=reason,
+        closed = self.ledger.close_trade(self.journal_id, t["trade_id"], exit_debit=debit, exit_reason=reason,
                                          exit_date=exit_day.isoformat(), exit_time_ist=exit_time, brokerage=fees,
                                          notes=f"AUTO exit ({how})")
-        self.ledger.kv_delete(KV_TRACKER + t["trade_id"])
+        self._kdel(KV_TRACKER + t["trade_id"])
         self._event(now, "EXIT", reason.upper(),
                     f"Closed {t['trade_id']} ({reason.replace('_', ' ')}): exit debit {debit:.2f} vs credit "
                     f"{t['entry_credit']:.2f}, net P&L {closed['net_pnl']:,.0f}", t["trade_id"],
@@ -667,7 +817,7 @@ class AutoTrader:
 
     def _settle_expired(self, now: datetime) -> None:
         """Safety net: a position still open after its expiry is settled at the Nifty close on expiry day (intrinsic)."""
-        for t in self.ledger.list_trades(AUTO_JOURNAL, "open"):
+        for t in self.ledger.list_trades(self.journal_id, "open"):
             expiry = date.fromisoformat(t["expiry_date"])
             if expiry >= now.date():
                 continue
@@ -687,33 +837,36 @@ class AutoTrader:
         today, day = now.date(), now.date().isoformat()
         if now.time() < DAILY_LOG_AT or not is_trading_day(today) or self._kv(KV_DAILY_LOG_DAY) == day:
             return
-        s = self.ledger.summary(AUTO_JOURNAL)
+        s = self.ledger.summary(self.journal_id)
         try:
             vix = self.feed.snapshot()["vix"]
         except FeedError:
             row = self.data.latest_row()
             vix = float(row.get("vix")) if row is not None and not _isnan(row.get("vix")) else None
-        events = [e for e in self.ledger.list_events(200, day) if e["kind"] in ("ENTRY", "EXIT", "SKIP", "ERROR")]
+        events = [e for e in self.ledger.list_events(200, day, journal_id=self.journal_id) if e["kind"] in ("ENTRY", "EXIT", "SKIP", "ERROR")]
         note = "AUTO: " + ("; ".join(f"{e['kind']} {e['code']}" for e in reversed(events)) if events else "no activity")
-        self.ledger.upsert_daily_log(AUTO_JOURNAL, {
+        self.ledger.upsert_daily_log(self.journal_id, {
             "log_date": day, "account_equity": s["account_equity"], "cumulative_pnl": s["total_pnl"],
             "open_trades": s["open_trades"], "vix_close": vix, "regime": self.regime_fn(vix) if vix else "",
             "account_dd_pct": s["account_dd_pct"], "notes": note[:900]})
-        self.ledger.kv_set(KV_DAILY_LOG_DAY, day)
+        self._kset(KV_DAILY_LOG_DAY, day)
 
     def status(self, now: datetime) -> Dict[str, Any]:
         exists = self._journal_exists()
-        summary = self.ledger.summary(AUTO_JOURNAL) if exists else None
-        open_trades = self.ledger.list_trades(AUTO_JOURNAL, "open") if exists else []
+        summary = self.ledger.summary(self.journal_id) if exists else None
+        open_trades = self.ledger.list_trades(self.journal_id, "open") if exists else []
         return _jsonable({
             "enabled": self.enabled, "paused_reason": self.paused_reason, "lots": self.lots,
-            "lot_size": self.lot_size, "journal_id": AUTO_JOURNAL, "journal": summary,
+            "lot_size": self.lot_size, "journal_id": self.journal_id, "journal": summary,
+            "mode": "approval" if self.approval else "auto", "label": self.label,
+            "pending": next(iter(self.ledger.list_suggestions(self.journal_id, "PENDING")), None) if self.approval else None,
+            "suggestions": self.ledger.list_suggestions(self.journal_id, limit=10) if self.approval else [],
             "open_trades": [{"trade_id": t["trade_id"], "strategy": t["strategy"], "expiry_date": t["expiry_date"],
                              "entry_date": t["entry_date"], "entry_credit": t["entry_credit"]} for t in open_trades],
             "consecutive_errors": int(self._kv(KV_ERRORS, "0") or 0),
             "last_tick": self._kv(KV_LAST_TICK, "") or None,
             "data_as_of": self.data.as_of(),
-            "schedule": {"entry_days": "Mon, Tue", "entry_window": "11:05-12:55 IST", "exit_checks": "every minute 09:15-15:30 IST",
+            "schedule": {**self.schedule_info, "exit_checks": "every minute 09:15-15:30 IST",
                          "daily_log": "16:30 IST", "dd_pause_pct": DD_PAUSE_PCT, "max_lots": MAX_LOTS},
             "paper_only": True,
         })
@@ -731,3 +884,10 @@ async def scheduler(app) -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("Auto trader scheduler error: %s", exc.__class__.__name__)
+        for name, track in getattr(app.state, "sug_tracks", {}).items():      # each track is guarded on its own
+            try:
+                await run_in_threadpool(track.tick_sync, now_ist())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Suggestion track %s scheduler error: %s", name, exc.__class__.__name__)

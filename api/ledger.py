@@ -75,6 +75,18 @@ CREATE TABLE IF NOT EXISTS auto_events (
     data_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_auto_events_day ON auto_events(day, id);
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    journal_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    plan_json TEXT NOT NULL,
+    trade_id TEXT,
+    decided_at TEXT,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_suggestions_journal ON suggestions(journal_id, id);
 CREATE TABLE IF NOT EXISTS pnl_ticks (
     journal_id TEXT NOT NULL,
     trade_id TEXT NOT NULL,
@@ -152,6 +164,9 @@ class Ledger:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(auto_events)").fetchall()}
+            if "journal_id" not in cols:          # events of the suggestion tracks are kept apart from the auto trader's
+                c.execute("ALTER TABLE auto_events ADD COLUMN journal_id TEXT NOT NULL DEFAULT 'AUTO'")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
@@ -358,11 +373,11 @@ class Ledger:
     on_event: Optional[Callable[..., None]] = None      # optional hook (alerts); called after the row is stored
 
     def add_event(self, at: str, kind: str, code: str, message: str, trade_id: Optional[str] = None,
-                  data: Optional[Dict[str, Any]] = None) -> None:
+                  data: Optional[Dict[str, Any]] = None, journal_id: str = "AUTO") -> None:
         with self._conn() as c:
             c.execute(
-                "INSERT INTO auto_events (at, day, kind, code, message, trade_id, data_json) VALUES (?,?,?,?,?,?,?)",
-                (at, at[:10], kind, code, message, trade_id, json.dumps(data, default=str) if data else None),
+                "INSERT INTO auto_events (at, day, kind, code, message, trade_id, data_json, journal_id) VALUES (?,?,?,?,?,?,?,?)",
+                (at, at[:10], kind, code, message, trade_id, json.dumps(data, default=str) if data else None, journal_id),
             )
         if self.on_event is not None:
             try:
@@ -370,10 +385,10 @@ class Ledger:
             except Exception:  # noqa: BLE001 - an alert problem must never break the ledger write
                 pass
 
-    def list_events(self, limit: int = 200, day: Optional[str] = None) -> List[Dict[str, Any]]:
-        q, args = "SELECT * FROM auto_events", []
+    def list_events(self, limit: int = 200, day: Optional[str] = None, journal_id: str = "AUTO") -> List[Dict[str, Any]]:
+        q, args = "SELECT * FROM auto_events WHERE journal_id=?", [journal_id]
         if day:
-            q += " WHERE day=?"
+            q += " AND day=?"
             args.append(day)
         q += " ORDER BY id DESC LIMIT ?"
         args.append(max(1, min(int(limit), 1000)))
@@ -477,11 +492,50 @@ class Ledger:
                             "Quantity": q, "Value_Rs": -f["money"]["debit_rupees"] if f["money"]["debit_rupees"] is not None else ""})
         return buf.getvalue()
 
-    def has_event(self, day: str, code: str, since_id: int = 0) -> bool:
+    def has_event(self, day: str, code: str, since_id: int = 0, journal_id: str = "AUTO") -> bool:
         with self._conn() as c:
-            row = c.execute("SELECT 1 FROM auto_events WHERE day=? AND code=? AND id>? LIMIT 1",
-                            (day, code, since_id)).fetchone()
+            row = c.execute("SELECT 1 FROM auto_events WHERE day=? AND code=? AND id>? AND journal_id=? LIMIT 1",
+                            (day, code, since_id, journal_id)).fetchone()
         return row is not None
+
+    # ------------------------------------------------------------------ suggestions (suggest-then-approve tracks)
+    @staticmethod
+    def _row_to_suggestion(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["plan"] = json.loads(d.pop("plan_json"))
+        return d
+
+    def add_suggestion(self, journal_id: str, created_at: str, expires_at: str, plan: Dict[str, Any]) -> Dict[str, Any]:
+        with self._conn() as c:
+            cur = c.execute("INSERT INTO suggestions (journal_id, created_at, expires_at, plan_json) VALUES (?,?,?,?)",
+                            (journal_id, created_at, expires_at, json.dumps(plan, default=str)))
+            row = c.execute("SELECT * FROM suggestions WHERE id=?", (cur.lastrowid,)).fetchone()
+        return self._row_to_suggestion(row)
+
+    def get_suggestion(self, suggestion_id: int) -> Optional[Dict[str, Any]]:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone()
+        return self._row_to_suggestion(row) if row else None
+
+    def list_suggestions(self, journal_id: str, status: Optional[str] = None, limit: int = 30) -> List[Dict[str, Any]]:
+        q, args = "SELECT * FROM suggestions WHERE journal_id=?", [journal_id]
+        if status:
+            q += " AND status=?"
+            args.append(status)
+        q += " ORDER BY id DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 200)))
+        with self._conn() as c:
+            rows = c.execute(q, args).fetchall()
+        return [self._row_to_suggestion(r) for r in rows]
+
+    def decide_suggestion(self, suggestion_id: int, status: str, decided_at: str, trade_id: Optional[str] = None,
+                          note: Optional[str] = None) -> bool:
+        """Move a PENDING suggestion to APPROVED, REJECTED or EXPIRED. Returns False if it was no longer pending
+        (so two clicks, or a click racing the expiry, cannot both win)."""
+        with self._conn() as c:
+            cur = c.execute("UPDATE suggestions SET status=?, decided_at=?, trade_id=?, note=? WHERE id=? AND status='PENDING'",
+                            (status, decided_at, trade_id, note, suggestion_id))
+            return cur.rowcount == 1
 
     # ------------------------------------------------------------------ CSV export
     def trades_csv(self, journal_id: Optional[str] = None) -> str:

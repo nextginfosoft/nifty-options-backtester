@@ -441,3 +441,36 @@ export interface DigestStatus {
   last_sent_day: string | null;
   last_error: string | null;
 }
+
+export interface SuggestionPlan {
+  decision: string;
+  strategy: string;
+  expiry: string;
+  dte: number;
+  lots: number;
+  units: number;
+  net_credit: number;
+  max_loss_rupees: number;
+  max_profit_rupees: number;
+  legs: { action: string; strike: number; option_type: string; entry_price: number; bid: number; ask: number }[];
+  inputs?: { spot?: number; vix?: number; ret_5d?: number | null };
+}
+
+export interface Suggestion {
+  id: number;
+  journal_id: string;
+  created_at: string;
+  expires_at: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
+  plan: SuggestionPlan;
+  trade_id: string | null;
+  decided_at: string | null;
+  note: string | null;
+}
+
+export interface TrackStatus extends AutoStatus {
+  mode: "approval" | "auto";
+  label: string;
+  pending: Suggestion | null;
+  suggestions: Suggestion[];
+}

@@ -21,8 +21,9 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from api import auth, autologin, autotrader, broker_routes, credentials_routes, datarefresh, routes_auto, routes_ledger, server
-from api.autotrader import AutoTrader, KiteFeed, ServerData
+from api import auth, autologin, autotrader, broker_routes, credentials_routes, datarefresh, routes_auto, routes_ledger, routes_suggest, server
+from api.autotrader import AutoTrader, KiteFeed, SUG_INTRADAY_JOURNAL, SUG_WEEKLY_JOURNAL, ServerData
+from api.intraday import IntradayTrader
 from api import backup as backup_mod
 from api import digest as digest_mod
 from api.backup import BackupService
@@ -83,6 +84,21 @@ def create_app(settings: Optional[Settings] = None, load_market: Optional[bool] 
     app.state.autotrader = AutoTrader(
         app.state.ledger, KiteFeed(), ServerData(server._state), lot_size=settings.lot_size,
         initial_capital=float(os.getenv("PAPER_INITIAL_CAPITAL", "2500000")), regime_fn=server._infer_regime)
+    # Suggest-then-approve paper tracks: separate accounts, nothing is traded until a person approves.
+    capital = float(os.getenv("PAPER_INITIAL_CAPITAL", "2500000"))
+    notify = lambda text: app.state.notifier.send(text)  # noqa: E731
+    app.state.sug_tracks = {
+        "weekly": AutoTrader(app.state.ledger, app.state.autotrader.feed, app.state.autotrader.data, lot_size=settings.lot_size,
+                             initial_capital=capital, regime_fn=server._infer_regime, journal_id=SUG_WEEKLY_JOURNAL,
+                             kv_prefix="sugw", approval=True, label="Weekly suggestions", notify=notify),
+        "intraday": IntradayTrader(app.state.ledger, app.state.autotrader.feed, app.state.autotrader.data, lot_size=settings.lot_size,
+                                   initial_capital=capital, regime_fn=server._infer_regime, journal_id=SUG_INTRADAY_JOURNAL,
+                                   kv_prefix="sugi", approval=True, label="Intraday suggestions", notify=notify),
+    }
+    # The weekly suggestion track starts small: 3 lots and a 2% account-risk cap per trade (the frozen forward-test sizing),
+    # unlike the auto trader's 15 lots. The person can lower the lots but the cap always applies.
+    app.state.sug_tracks["weekly"].default_lots = 3
+    app.state.sug_tracks["weekly"].risk_cap_pct = 2.0
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):
@@ -113,6 +129,7 @@ def create_app(settings: Optional[Settings] = None, load_market: Optional[bool] 
     protected.include_router(broker_routes.router)
     protected.include_router(credentials_routes.router)
     protected.include_router(routes_auto.router)
+    protected.include_router(routes_suggest.router)
     api.include_router(protected)
     app.include_router(api)
 
