@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, setUnauthorizedHandler, useApi } from "./api";
 import Auto from "./Auto";
+import Suggest from "./Suggest";
 import Dashboard from "./Dashboard";
 import DailyLog from "./DailyLog";
 import Evidence from "./Evidence";
@@ -12,11 +13,12 @@ import { num } from "./format";
 import type { Health, Journal, Live } from "./types";
 import { Banner, Pill } from "./ui";
 
-type Tab = "today" | "auto" | "trades" | "evidence" | "dashboard" | "log" | "settings";
+type Tab = "today" | "auto" | "suggest" | "trades" | "evidence" | "dashboard" | "log" | "settings";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "today", label: "Today" },
   { id: "auto", label: "Auto trader" },
+  { id: "suggest", label: "Suggestions" },
   { id: "trades", label: "Trades" },
   { id: "evidence", label: "Evidence" },
   { id: "dashboard", label: "Market" },
@@ -26,7 +28,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 /** Phone bottom bar: four main places plus a "More" menu for the rest. */
 const PRIMARY: Tab[] = ["today", "auto", "trades", "evidence"];
-const MORE: Tab[] = ["dashboard", "log", "settings"];
+const MORE: Tab[] = ["suggest", "dashboard", "log", "settings"];
 /** Only these screens read the journal picked in the header; the others always use the auto trader's journal. */
 const JOURNAL_TABS: Tab[] = ["trades", "dashboard", "log"];
 
@@ -193,6 +195,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           />
         )}
         {tab === "auto" && <Auto />}
+        {tab === "suggest" && <Suggest />}
         {tab === "evidence" && <Evidence />}
         {tab === "log" && <DailyLog journal={current} />}
         {tab === "settings" && <Settings />}
