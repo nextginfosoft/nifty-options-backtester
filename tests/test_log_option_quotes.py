@@ -448,3 +448,54 @@ def test_summary_empty_and_missing(tmp_path, capsys):
     assert "empty" in SQ.format_report(SQ.load(empty))
     assert SQ.main(["--log", str(tmp_path / "nope.csv")]) == 2
     assert SQ.main(["--log", str(empty)]) == 0
+
+
+# ───────────────────────────────────────────────────────── intraday session
+
+WED_0930 = datetime(2026, 10, 21, 9, 30, tzinfo=IST)     # outside the 11-13 window, inside the session
+WED_1530 = datetime(2026, 10, 21, 15, 30, tzinfo=IST)    # after the session
+EXPIRY_DAY_1200 = datetime(2026, 10, 27, 12, 0, tzinfo=IST)   # Tuesday: the expiry day itself
+
+
+def test_session_edges_are_minute_level():
+    assert LQ._in_session(datetime(2026, 10, 21, 9, 20, 3, tzinfo=IST))
+    assert LQ._in_session(datetime(2026, 10, 21, 15, 25, 2, tzinfo=IST))
+    assert not LQ._in_session(datetime(2026, 10, 21, 9, 19, 59, tzinfo=IST))
+    assert not LQ._in_session(datetime(2026, 10, 21, 15, 26, 0, tzinfo=IST))
+    assert not LQ._in_session(datetime(2026, 10, 24, 11, 0, tzinfo=IST))      # Saturday
+
+
+def test_intraday_session_logs_outside_the_entry_window(tmp_path):
+    log = tmp_path / "I.csv"
+    # the default session still refuses 09:30; the intraday session accepts it
+    assert LQ.run_once(from_json=FIXTURE, log_path=log, now=WED_0930).exit_code == 3
+    res = LQ.run_once(from_json=FIXTURE, log_path=log, now=WED_0930, session="intraday")
+    assert res.status == "appended" and res.exit_code == 0
+    assert {r["expiry_role"] for r in res.rows} == {"near", "next"}
+    assert all(r["in_window"] == 0 and r["forced"] == 0 for r in res.rows)    # in_window still means 11:00-13:00
+    near = [r for r in res.rows if r["expiry_role"] == "near"]
+    assert all(r["expiry"] == "27-Oct-2026" and r["dte"] == 6 for r in near)
+
+
+def test_intraday_session_closed_hours_and_weekend_write_nothing(tmp_path):
+    log = tmp_path / "I.csv"
+    for t in (WED_1530, SAT_1130):
+        res = LQ.run_once(from_json=FIXTURE, log_path=log, now=t, session="intraday")
+        assert res.exit_code == 3 and not log.exists()
+
+
+def test_intraday_session_includes_expiry_day_with_zero_dte(tmp_path):
+    res = LQ.run_once(from_json=FIXTURE, log_path=tmp_path / "I.csv", now=EXPIRY_DAY_1200, session="intraday", write=False)
+    near = [r for r in res.rows if r["expiry_role"] == "near"]
+    assert near and all(r["expiry"] == "27-Oct-2026" and r["dte"] == 0 for r in near)
+    assert any(r["structure"] == "IC" for r in near)          # strikes are still built on expiry day
+    assert LQ._nearest_expiry(EXPIRY_DAY_1200.date()).isoformat() == "2026-10-27"
+    assert LQ._nearest_expiry(date(2026, 10, 28)).isoformat() == "2026-11-03"
+
+
+def test_intraday_cli_writes_to_its_own_log(tmp_path, monkeypatch):
+    target = tmp_path / "INTRADAY.csv"
+    monkeypatch.setattr(LQ, "INTRADAY_LOG", target)
+    code = LQ.main(["--from-json", str(FIXTURE), "--session", "intraday", "--force"])
+    assert code == 0 and target.exists()
+    assert not (tmp_path / "QUOTE_LOG.csv").exists()

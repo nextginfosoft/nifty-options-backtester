@@ -52,6 +52,12 @@ from strategies.weekly_strategies import WeeklyIronCondor, WeeklyPutCreditSpread
 from utils.market_clock import IST, market_day_gate, now_ist  # noqa: E402
 
 DEFAULT_LOG = REPO_ROOT / "paper_trading" / "tracker" / "QUOTE_LOG.csv"
+INTRADAY_LOG = REPO_ROOT / "paper_trading" / "tracker" / "INTRADAY_QUOTE_LOG.csv"
+# Intraday session (--session intraday): the whole trading day, not just the 11:00-13:00 entry window.
+# NSE cash/F&O opens 09:15 and closes 15:30; the first and last minutes are skipped (opening auction noise,
+# closing-time snapshots that cannot be traded).
+SESSION_START = (9, 20)
+SESSION_END = (15, 25)
 NSE_INDICES_URL = f"{NSE_BASE}/api/allIndices"
 # The old /api/option-chain-indices route now returns HTTP 404. option-chain-v3 serves one expiry per
 # request (verified live 2026-10-24); records.data then holds that expiry's rows only.
@@ -267,10 +273,12 @@ def build_structures(spot: float, vix: float, dte: int, rf: float, ret_5d: Optio
 
 # ─────────────────────────────────────────────────────────────── row building
 
-def target_expiries(today: date, window_expiry: Optional[date]) -> list[tuple[str, date]]:
+def target_expiries(today: date, window_expiry: Optional[date], intraday: bool = False) -> list[tuple[str, date]]:
     """(role, expiry) pairs that build_rows records: the window expiry (or, when no weekly expiry
     fits the DTE window, the next expiry as 'window_fallback') and the expiry after it."""
-    if window_expiry is None:
+    if intraday:
+        first = ("near", _nearest_expiry(today))
+    elif window_expiry is None:
         first = ("window_fallback", get_next_weekly_expiry(today)[0])
     else:
         first = ("window", window_expiry)
@@ -279,13 +287,13 @@ def target_expiries(today: date, window_expiry: Optional[date]) -> list[tuple[st
 
 def build_rows(snap: Snapshot, *, vix: float, today: date, ts_ist: str, fetched_ist: str,
                in_window: bool, forced: bool, ret_5d: Optional[float], rf: float,
-               window_expiry: Optional[date]) -> list[dict]:
+               window_expiry: Optional[date], intraday: bool = False) -> list[dict]:
     """One row per (expiry role, structure, role, strike, option_type) for the window expiry and
     the next expiry. Missing strikes or expiries are recorded with quote_status not_listed."""
     wc = WeeklyBacktestConfig()
     spot = snap.spot
     window_dte_ok = window_expiry is not None
-    exp_targets = target_expiries(today, window_expiry)
+    exp_targets = target_expiries(today, window_expiry, intraday)
 
     rows: list[dict] = []
     for role_name, exp_date in exp_targets:
@@ -293,7 +301,8 @@ def build_rows(snap: Snapshot, *, vix: float, today: date, ts_ist: str, fetched_
         dte = (exp_date - today).days
         dte_ok = window_dte_ok and role_name == "window" and wc.min_dte_entry <= dte <= wc.max_dte_entry
         listed = exp_str in snap.expiries
-        for leg in build_structures(spot, vix, dte, rf, ret_5d):
+        # strikes come from the repo's own leg generator, which needs at least 1 day to expiry
+        for leg in build_structures(spot, vix, max(dte, 1), rf, ret_5d):
             key = (exp_str, leg["strike"], leg["option_type"])
             q = snap.quotes.get(key) if listed else None
             m = leg["strike"] / spot if spot > 0 else 1.0
@@ -452,6 +461,17 @@ def _in_window(now: datetime) -> bool:
     return now.weekday() < 5 and start <= minute <= end
 
 
+def _in_session(now: datetime) -> bool:
+    """Minute-level test for the intraday session (09:20-15:25 IST, weekdays)."""
+    minute = now.time().replace(second=0, microsecond=0, tzinfo=None)
+    return now.weekday() < 5 and dtime(*SESSION_START) <= minute <= dtime(*SESSION_END)
+
+
+def _nearest_expiry(today: date) -> date:
+    """The nearest weekly expiry on or after today (expiry day itself counts: that is the 0-DTE day)."""
+    return get_next_weekly_expiry(today - timedelta(days=1))[0]
+
+
 def _window_expiry(today: date) -> Optional[date]:
     wc = WeeklyBacktestConfig()
     exp, _ = get_weekly_expiry_in_range(today, wc.min_dte_entry, wc.max_dte_entry)
@@ -460,7 +480,7 @@ def _window_expiry(today: date) -> Optional[date]:
 
 def run_once(*, source: str = "nse", from_json: Optional[Path] = None, log_path: Path = DEFAULT_LOG,
              force: bool = False, vix_override: Optional[float] = None, ret_5d: Optional[float] = None,
-             now: Optional[datetime] = None, write: bool = True) -> RunResult:
+             now: Optional[datetime] = None, write: bool = True, session: str = "window") -> RunResult:
     now = now or now_ist()
     if now.tzinfo is None:
         now = now.replace(tzinfo=IST)
@@ -471,7 +491,13 @@ def run_once(*, source: str = "nse", from_json: Optional[Path] = None, log_path:
         reason = market_day_gate(today)
         if reason:
             return RunResult("skipped_closed", f"{reason}: no quotes logged ({today}).", 3)
-        if not _in_window(now):
+        if session == "intraday":
+            if not _in_session(now):
+                return RunResult("skipped_outside_session",
+                                 f"Outside the {SESSION_START[0]:02d}:{SESSION_START[1]:02d}-"
+                                 f"{SESSION_END[0]:02d}:{SESSION_END[1]:02d} IST intraday session "
+                                 f"(now {now:%H:%M}). Nothing logged.", 3)
+        elif not _in_window(now):
             bt = BacktestConfig()
             return RunResult("skipped_outside_window",
                              f"Outside the {bt.entry_window_start_hour:02d}:00-{bt.entry_window_end_hour:02d}:00 "
@@ -479,6 +505,7 @@ def run_once(*, source: str = "nse", from_json: Optional[Path] = None, log_path:
 
     in_window = _in_window(now) and market_day_gate(today) is None
     window_expiry = _window_expiry(today)
+    intraday = session == "intraday"
 
     try:
         if from_json is not None:
@@ -486,7 +513,7 @@ def run_once(*, source: str = "nse", from_json: Optional[Path] = None, log_path:
         elif source == "groww":
             raw = fetch_groww()
         else:
-            raw = fetch_nse([d.strftime(EXPIRY_FMT) for _, d in target_expiries(today, window_expiry)])
+            raw = fetch_nse([d.strftime(EXPIRY_FMT) for _, d in target_expiries(today, window_expiry, intraday)])
     except SourceUnavailable as e:
         return RunResult("source_unavailable", f"Source '{source}' unavailable: {e}. "
                          "Try --source groww (no bid/ask) or re-run later.", 2)
@@ -521,7 +548,7 @@ def run_once(*, source: str = "nse", from_json: Optional[Path] = None, log_path:
 
     rows = build_rows(snap, vix=snap.vix, today=today, ts_ist=ts_ist, fetched_ist=fetched_ist,
                       in_window=in_window, forced=force, ret_5d=ret_5d, rf=WeeklyBacktestConfig().risk_free_rate,
-                      window_expiry=window_expiry)
+                      window_expiry=window_expiry, intraday=intraday)
     if write:
         append_rows(log_path, rows)
     return RunResult("appended", f"Appended {len(rows)} rows to {log_path}" if write else "dry run",
@@ -560,7 +587,10 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--from-json", type=Path, default=None,
                    help='Offline replay: JSON {"option_chain": <NSE payload>, "all_indices": <allIndices>} '
                         'or {"groww": <Groww payload>}.')
-    p.add_argument("--log", type=Path, default=DEFAULT_LOG)
+    p.add_argument("--session", choices=["window", "intraday"], default="window",
+                   help="window (default): 11:00-13:00 IST entry window, writes QUOTE_LOG.csv. "
+                        "intraday: 09:20-15:25 IST, nearest expiry incl. expiry day, writes INTRADAY_QUOTE_LOG.csv.")
+    p.add_argument("--log", type=Path, default=None, help="Default depends on --session.")
     p.add_argument("--vix", type=float, default=None, help="Override India VIX (needed for --source groww).")
     p.add_argument("--ret-5d", type=float, default=None,
                    help="5-day Nifty return as a fraction (e.g. -0.012). Only sets the rule_selected label. "
@@ -568,8 +598,9 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--force", action="store_true", help="Bypass the market-day and 11-13 IST window gate.")
     p.add_argument("--dry-run", action="store_true", help="Fetch and summarise, do not append.")
     a = p.parse_args(argv)
-    res = run_once(source=a.source, from_json=a.from_json, log_path=a.log, force=a.force,
-                   vix_override=a.vix, ret_5d=a.ret_5d, write=not a.dry_run)
+    log = a.log or (INTRADAY_LOG if a.session == "intraday" else DEFAULT_LOG)
+    res = run_once(source=a.source, from_json=a.from_json, log_path=log, force=a.force,
+                   vix_override=a.vix, ret_5d=a.ret_5d, write=not a.dry_run, session=a.session)
     print(one_screen_summary(res))
     return res.exit_code
 
