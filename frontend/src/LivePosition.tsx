@@ -158,9 +158,9 @@ function Position({ v, snap }: { v: PositionView; snap: PositionSnapshot }) {
   );
 }
 
-export default function LivePosition({ snap, count, nextCheck }: { snap: PositionSnapshot | null; count: number; nextCheck: string }) {
+export default function LivePosition({ snap, count, nextCheck, readOnly = false }: { snap: PositionSnapshot | null; count: number; nextCheck: string; readOnly?: boolean }) {
   return (
-    <Card title={`Live position (${count})`} actions={<a className="button" href="#auto">Details</a>}>
+    <Card title={`Live position (${count})`} actions={readOnly ? undefined : <a className="button" href="#auto">Details</a>}>
       {count === 0 ? (
         <Empty>No open position. The next entry check is {nextCheck}.</Empty>
       ) : !snap ? (
