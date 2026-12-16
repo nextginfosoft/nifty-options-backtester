@@ -61,7 +61,7 @@ def test_login_sets_httponly_cookie_and_me(client):
     r = client.post("/api/auth/login", json={"password": "pw-123456"})
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
-    assert client.get("/api/auth/me").json() == {"authenticated": True}
+    assert client.get("/api/auth/me").json() == {"authenticated": True, "role": "admin"}
 
 
 def test_logout_clears_session(authed):

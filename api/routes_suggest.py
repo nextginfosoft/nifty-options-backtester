@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from api import server
+from api import auth, server
 from api.autotrader import AutoTrader, MAX_LOTS, MIN_LOTS, SuggestionError
 
 router = APIRouter(prefix="/suggest", tags=["suggest"])
@@ -31,7 +31,10 @@ class DecisionBody(BaseModel):
 
 @router.get("/{track}")
 async def status(track: str, request: Request) -> Dict[str, Any]:
-    return _track(request, track).status(server.now_ist())
+    out = _track(request, track).status(server.now_ist())
+    if getattr(request.state, "role", auth.ADMIN) == auth.VIEWER:
+        out = dict(out, journal=None)          # a viewer never sees account size, equity or total P&L
+    return out
 
 
 @router.post("/{track}/enable")

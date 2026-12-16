@@ -70,18 +70,45 @@ function tabFromHash(): Tab {
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState<boolean | null>(null);
+  // null = still checking, "" = signed out, otherwise the signed-in role ("admin" or the read-only "viewer").
+  const [role, setRole] = useState<string | null>(null);
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => setAuthed(false));
-    api<{ authenticated: boolean }>("/api/auth/me")
-      .then((r) => setAuthed(r.authenticated))
-      .catch(() => setAuthed(false));
+  const refresh = useCallback(() => {
+    api<{ authenticated: boolean; role?: string | null }>("/api/auth/me")
+      .then((r) => setRole(r.authenticated ? r.role ?? "admin" : ""))
+      .catch(() => setRole(""));
   }, []);
 
-  if (authed === null) return <div className="login-wrap muted">Loading…</div>;
-  if (!authed) return <Login onSuccess={() => setAuthed(true)} />;
-  return <Shell onLogout={() => setAuthed(false)} />;
+  useEffect(() => {
+    setUnauthorizedHandler(() => setRole(""));
+    refresh();
+  }, [refresh]);
+
+  if (role === null) return <div className="login-wrap muted">Loading…</div>;
+  if (!role) return <Login onSuccess={refresh} />;
+  if (role === "viewer") return <ViewerShell onLogout={() => setRole("")} />;
+  return <Shell onLogout={() => setRole("")} />;
+}
+
+/** Read-only account: only the Suggestions screen, no controls, no account figures. */
+function ViewerShell({ onLogout }: { onLogout: () => void }) {
+  async function logout() {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    onLogout();
+  }
+  return (
+    <>
+      <header className="app-header">
+        <span className="brand">Nifty Paper Trading</span>
+        <Pill tone="warn">View only</Pill>
+        <span className="spacer" />
+        <button onClick={logout}>Sign out</button>
+      </header>
+      <main className="page">
+        <Suggest readOnly />
+      </main>
+    </>
+  );
 }
 
 function Shell({ onLogout }: { onLogout: () => void }) {
