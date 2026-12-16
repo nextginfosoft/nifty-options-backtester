@@ -38,7 +38,7 @@ class Settings:
     lot_size: int
     load_market_on_start: bool
     credentials_key: Optional[str] = None   # encrypts stored Zerodha credentials
-    viewer_password: Optional[str] = None   # optional second password: read-only access to the Suggestions screen
+    viewer_password: Optional[str] = None   # optional second password: read-only access to the Today, Suggestions, Trades and Market screens
 
     @property
     def is_production(self) -> bool:
@@ -68,8 +68,8 @@ def load_settings() -> Settings:
     viewer = (os.getenv("VIEWER_PASSWORD") or "").strip() or None
     if viewer is not None and viewer == password:
         raise RuntimeError("VIEWER_PASSWORD must differ from DASHBOARD_PASSWORD")
-    if viewer is not None and production and len(viewer) < 12:
-        raise RuntimeError("VIEWER_PASSWORD must be at least 12 characters")
+    if viewer is not None and production and len(viewer) < 8:
+        raise RuntimeError("VIEWER_PASSWORD must be at least 8 characters")
 
     storage = Path(os.getenv("STORAGE_DIR") or (ROOT / "data" / ".cache"))
     dist_env = os.getenv("FRONTEND_DIST")

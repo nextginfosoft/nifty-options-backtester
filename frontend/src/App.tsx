@@ -63,6 +63,10 @@ function writeStored(key: string, value: string) {
   }
 }
 
+function allowed(t: Tab, readOnly: boolean): Tab {
+  return readOnly && !VIEWER_TABS.includes(t) ? "today" : t;
+}
+
 function tabFromHash(): Tab {
   const h = window.location.hash.replace("#", "");
   if (h === "broker" || (!h && new URLSearchParams(window.location.search).get("broker"))) return "settings"; // old bookmarks and the Kite redirect
@@ -86,33 +90,14 @@ export default function App() {
 
   if (role === null) return <div className="login-wrap muted">Loading…</div>;
   if (!role) return <Login onSuccess={refresh} />;
-  if (role === "viewer") return <ViewerShell onLogout={() => setRole("")} />;
-  return <Shell onLogout={() => setRole("")} />;
+  return <Shell readOnly={role === "viewer"} onLogout={() => setRole("")} />;
 }
 
-/** Read-only account: only the Suggestions screen, no controls, no account figures. */
-function ViewerShell({ onLogout }: { onLogout: () => void }) {
-  async function logout() {
-    await api("/api/auth/logout", { method: "POST" }).catch(() => undefined);
-    onLogout();
-  }
-  return (
-    <>
-      <header className="app-header">
-        <span className="brand">Nifty Paper Trading</span>
-        <Pill tone="warn">View only</Pill>
-        <span className="spacer" />
-        <button onClick={logout}>Sign out</button>
-      </header>
-      <main className="page">
-        <Suggest readOnly />
-      </main>
-    </>
-  );
-}
+/** The screens a read-only (viewer) account may open. They show no controls. */
+const VIEWER_TABS: Tab[] = ["today", "suggest", "trades", "dashboard"];
 
-function Shell({ onLogout }: { onLogout: () => void }) {
-  const [tab, setTab] = useState<Tab>(tabFromHash);
+function Shell({ onLogout, readOnly = false }: { onLogout: () => void; readOnly?: boolean }) {
+  const [tab, setTab] = useState<Tab>(() => allowed(tabFromHash(), readOnly));
   const [moreOpen, setMoreOpen] = useState(false);
   const [journalId, setJournalId] = useState<string>(() => readStored("journal"));
 
@@ -122,12 +107,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
 
   useEffect(() => {
     const onHash = () => {
-      setTab(tabFromHash());
+      setTab(allowed(tabFromHash(), readOnly));
       setMoreOpen(false);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [readOnly]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -164,6 +149,10 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const stateTone = state === "ready" ? "good" : state === "degraded" ? "bad" : "warn";
   const showJournal = JOURNAL_TABS.includes(tab);
   const label = (t: Tab) => TABS.find((x) => x.id === t)!.label;
+  const visible = (t: Tab) => !readOnly || VIEWER_TABS.includes(t);
+  const shownTabs = TABS.filter((t) => visible(t.id));
+  const primary = PRIMARY.filter(visible);
+  const more = MORE.filter(visible);
 
   return (
     <>
@@ -191,11 +180,12 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             </select>
           </>
         ) : null}
+        {readOnly ? <Pill tone="warn">View only</Pill> : null}
         <button onClick={logout}>Sign out</button>
       </header>
 
       <nav className="tabs" role="tablist" aria-label="Sections">
-        {TABS.map((t) => (
+        {shownTabs.map((t) => (
           <button key={t.id} role="tab" className="tab" aria-selected={tab === t.id} onClick={() => go(t.id)}>
             {t.label}
           </button>
@@ -203,16 +193,17 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       </nav>
 
       <main className="page">
-        {health.data?.calendar?.low && tab !== "today" ? (
+        {!readOnly && health.data?.calendar?.low && tab !== "today" ? (
           <Banner tone="warn">
             The NSE holiday list is only covered through {health.data.calendar.covered_through ?? "an unknown date"}. Add next year&apos;s
             list to data/nse_holidays.json when NSE publishes it (usually late December), or the auto trader will treat holidays as trading days.
           </Banner>
         ) : null}
-        {tab === "today" && <Today health={health.data} />}
-        {tab === "dashboard" && <Dashboard journalId={current?.journal_id ?? ""} health={health.data} />}
+        {tab === "today" && <Today health={health.data} readOnly={readOnly} />}
+        {tab === "dashboard" && <Dashboard journalId={current?.journal_id ?? ""} health={health.data} readOnly={readOnly} />}
         {tab === "trades" && (
           <Trades
+            readOnly={readOnly}
             journal={current}
             onJournalsChanged={journals.reload}
             onCreated={(id) => {
@@ -222,7 +213,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
           />
         )}
         {tab === "auto" && <Auto />}
-        {tab === "suggest" && <Suggest />}
+        {tab === "suggest" && <Suggest readOnly={readOnly} />}
         {tab === "evidence" && <Evidence />}
         {tab === "log" && <DailyLog journal={current} />}
         {tab === "settings" && <Settings />}
@@ -231,7 +222,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       {moreOpen ? <div className="more-backdrop" onClick={() => setMoreOpen(false)} /> : null}
       {moreOpen ? (
         <div className="more-menu" role="menu">
-          {MORE.map((t) => (
+          {more.map((t) => (
             <button key={t} role="menuitem" className={tab === t ? "active" : ""} onClick={() => go(t)}>
               {label(t)}
             </button>
@@ -239,15 +230,15 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         </div>
       ) : null}
       <nav className="bottom-nav" aria-label="Main">
-        {PRIMARY.map((t) => (
+        {primary.map((t) => (
           <button key={t} className={tab === t ? "active" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => go(t)}>
             <Icon name={t} />
             <span>{t === "auto" ? "Auto" : label(t)}</span>
           </button>
         ))}
-        <button className={MORE.includes(tab) ? "active" : ""} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
+        <button className={more.includes(tab) ? "active" : ""} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
           <Icon name="more" />
-          <span>{MORE.includes(tab) ? label(tab) : "More"}</span>
+          <span>{more.includes(tab) ? label(tab) : "More"}</span>
         </button>
       </nav>
     </>

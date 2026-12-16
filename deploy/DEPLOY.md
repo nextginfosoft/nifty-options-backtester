@@ -58,7 +58,7 @@ Fill in:
 |---|---|
 | `DOMAIN` | your hostname, e.g. `dashboard.yourdomain.com` |
 | `DASHBOARD_PASSWORD` | the login password. `openssl rand -base64 24` |
-| `VIEWER_PASSWORD` | optional. A second password that opens a read-only view of the Suggestions screen (12+ characters, different from the login password). Leave it out to turn the viewer login off |
+| `VIEWER_PASSWORD` | optional. A second password that opens a read-only view of the Today, Suggestions, Trades and Market screens (8+ characters, different from the login password). Leave it out to turn the viewer login off |
 | `SESSION_SECRET` | `openssl rand -hex 32` (32+ characters; the app refuses to start without it) |
 | `KITE_API_KEY` / `KITE_API_SECRET` | optional, from developers.kite.trade (or enter them in the dashboard, see step 6) |
 | `CREDENTIALS_KEY` | `openssl rand -hex 32`. Needed to save Zerodha details from the dashboard; keep it out of the data volume and backups. If you change it, saved credentials must be re-entered |

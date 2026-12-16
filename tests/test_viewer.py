@@ -64,13 +64,33 @@ def test_viewer_cannot_change_anything(pair):
         assert r.status_code == 403, path
 
 
+def test_viewer_can_read_the_four_screens(pair):
+    _, viewer = pair
+    for path in ("/api/status", "/api/status?journal_id=AUTO", "/api/signal", "/api/monitor?journal_id=AUTO", "/api/journals",
+                 "/api/trades?journal_id=AUTO&status=all", "/api/trades/live?journal_id=AUTO", "/api/trades/live",
+                 "/api/auto/status", "/api/auto/events?limit=6", "/api/auto/alerts", "/api/auto/backup", "/api/auto/position",
+                 "/api/auto/position/history?trade_id=x", "/api/broker/status", "/api/broker/live"):
+        assert viewer.get(path).status_code not in (401, 403), path
+
+
 def test_viewer_cannot_read_other_data(pair):
     _, viewer = pair
-    for path in ("/api/auto/status", "/api/journals", "/api/broker/live", "/api/trades/live", "/api/trades/live?journal_id=AUTO",
-                 "/api/suggest/weekly/preview", "/api/suggest/weekly/exit-preview", "/api/suggest/weekly/events"):
+    for path in ("/api/suggest/weekly/preview", "/api/suggest/weekly/exit-preview", "/api/suggest/weekly/events",
+                 "/api/auto/preview", "/api/auto/exit-preview", "/api/auto/digest", "/api/auto/evidence",
+                 "/api/broker/credentials", "/api/broker/kite/login-url", "/api/export/trades.csv?journal_id=AUTO",
+                 "/api/journals/AUTO/daily-log"):
         assert viewer.get(path).status_code == 403, path
     # still public
     assert viewer.get("/api/health").status_code == 200
+
+
+def test_viewer_cannot_write_on_the_new_screens(pair):
+    _, viewer = pair
+    for method, path in (("post", "/api/trades"), ("post", "/api/trades/T1/close?journal_id=AUTO"), ("delete", "/api/trades/T1?journal_id=AUTO"),
+                         ("post", "/api/market/refresh"), ("put", "/api/auto/alerts"), ("post", "/api/auto/backup/run"),
+                         ("post", "/api/auto/disable")):
+        r = getattr(viewer, method)(path, headers=H, **({} if method == "delete" else {"json": {}}))
+        assert r.status_code == 403, (method, path)
 
 
 def test_wrong_password_and_disabled_viewer(tmp_path):
@@ -102,3 +122,5 @@ def test_viewer_password_rules(monkeypatch):
     assert load_settings().viewer_password is None
     monkeypatch.setenv("VIEWER_PASSWORD", "another-password")
     assert load_settings().viewer_password == "another-password"
+    monkeypatch.setenv("VIEWER_PASSWORD", "user@2026")   # 9 characters is fine
+    assert load_settings().viewer_password == "user@2026"
