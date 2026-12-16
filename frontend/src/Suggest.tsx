@@ -11,7 +11,7 @@ function hhmm(iso: string): string {
   return iso.replace("T", " ").slice(11, 16);
 }
 
-function SuggestionCard({ s, busy, onApprove, onReject, note }: { s: Suggestion; busy: boolean; onApprove: () => void; onReject: () => void; note?: string }) {
+function SuggestionCard({ s, busy, onApprove, onReject, note, readOnly }: { s: Suggestion; busy: boolean; onApprove: () => void; onReject: () => void; note?: string; readOnly?: boolean }) {
   const p = s.plan;
   return (
     <div>
@@ -35,20 +35,26 @@ function SuggestionCard({ s, busy, onApprove, onReject, note }: { s: Suggestion;
           </tbody>
         </table>
       </div>
-      <p className="note">
-        Approve by {hhmm(s.expires_at)} IST. The fill is redone at the live bid and ask when you approve, and it is refused if the strikes
-        change or the credit moves by more than 25%. Paper only: no order is sent to any broker.
-      </p>
-      {note ? <p className="note">{note}</p> : null}
-      <div className="actions">
-        <button className="primary" disabled={busy} onClick={onApprove}>Approve paper trade</button>
-        <button disabled={busy} onClick={onReject}>Reject</button>
-      </div>
+      {readOnly ? (
+        <p className="note">Waiting for approval until {hhmm(s.expires_at)} IST. Paper only: no order is sent to any broker.</p>
+      ) : (
+        <>
+          <p className="note">
+            Approve by {hhmm(s.expires_at)} IST. The fill is redone at the live bid and ask when you approve, and it is refused if the strikes
+            change or the credit moves by more than 25%. Paper only: no order is sent to any broker.
+          </p>
+          {note ? <p className="note">{note}</p> : null}
+          <div className="actions">
+            <button className="primary" disabled={busy} onClick={onApprove}>Approve paper trade</button>
+            <button disabled={busy} onClick={onReject}>Reject</button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
-function Track({ track, title, blurb, caution }: { track: "weekly" | "intraday"; title: string; blurb: string; caution?: string }) {
+function Track({ track, title, blurb, caution, readOnly }: { track: "weekly" | "intraday"; title: string; blurb: string; caution?: string; readOnly: boolean }) {
   const base = `/api/suggest/${track}`;
   const status = useApi<TrackStatus>(base, 15000);
   const s = status.data;
@@ -118,7 +124,7 @@ function Track({ track, title, blurb, caution }: { track: "weekly" | "intraday";
       <ErrorText error={error ?? status.error} />
       {result ? <Banner tone="good">{result}</Banner> : null}
 
-      <div className="actions">
+      {readOnly ? null : <div className="actions">
         {s?.enabled ? (
           <button disabled={busy} onClick={() => window.confirm("Turn suggestions off? Open positions are still managed.") && void act(`${base}/disable`)}>Turn off</button>
         ) : (
@@ -131,18 +137,19 @@ function Track({ track, title, blurb, caution }: { track: "weekly" | "intraday";
           </>
         )}
         <button disabled={busy} onClick={runPreview}>What would it suggest now?</button>
-      </div>
+      </div>}
       {s ? (
         <p className="note">
-          {Object.values(s.schedule).slice(0, 3).join(" · ")} · {s.lots} lots · separate paper account of {inr(s.journal?.initial_capital ?? 0)}
+          {Object.values(s.schedule).slice(0, 3).join(" · ")} · {s.lots} lots
+          {s.journal ? ` · separate paper account of ${inr(s.journal.initial_capital)}` : ""}
         </p>
       ) : null}
 
       {s?.pending ? (
-        <SuggestionCard s={s.pending} busy={busy} onApprove={() => void approve(s.pending!.id)}
+        <SuggestionCard s={s.pending} busy={busy} readOnly={readOnly} onApprove={() => void approve(s.pending!.id)}
                         onReject={() => void act(`${base}/reject`, { suggestion_id: s.pending!.id })} />
       ) : (
-        <Empty>{s?.enabled ? "No suggestion waiting. The next one appears at the next entry check." : "Turn suggestions on to receive them."}</Empty>
+        <Empty>{s?.enabled ? "No suggestion waiting. The next one appears at the next entry check." : readOnly ? "Suggestions are switched off for this track." : "Turn suggestions on to receive them."}</Empty>
       )}
 
       {preview ? (
@@ -168,7 +175,7 @@ function Track({ track, title, blurb, caution }: { track: "weekly" | "intraday";
           </div>
         );
       })}
-      {open.length ? (
+      {open.length && !readOnly ? (
         <>
           <div className="actions"><button disabled={busy} onClick={runExitCheck}>Check exits now</button></div>
           {exitCheck ? (
@@ -209,25 +216,27 @@ function Track({ track, title, blurb, caution }: { track: "weekly" | "intraday";
           </table>
         </div>
       ) : <Empty>No suggestions yet.</Empty>}
-      <p className="note">Trades from this track are on the Trades tab, journal “{s?.label ?? title}”.</p>
+      {readOnly ? null : <p className="note">Trades from this track are on the Trades tab, journal “{s?.label ?? title}”.</p>}
     </Card>
   );
 }
 
-export default function Suggest() {
+export default function Suggest({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <>
       <Banner tone="warn">
-        Suggest-then-approve paper tracks. Nothing is traded until you approve it, and nothing is ever sent to a broker.
+        {readOnly ? "View only. " : ""}Suggest-then-approve paper tracks. Nothing is traded until it is approved, and nothing is ever sent to a broker.
         Neither rule has a demonstrated edge yet, so treat the results as data collection.
       </Banner>
       <Track
         track="weekly"
+        readOnly={readOnly}
         title="Weekly suggestions"
         blurb="The same weekly rule as the auto trader (put credit spread or iron condor by VIX), held to its exit rules, but you approve each entry. Mon and Tue, 11:05–12:55 IST."
       />
       <Track
         track="intraday"
+        readOnly={readOnly}
         title="Daily intraday suggestions"
         blurb="One frozen rule from the draft test plan: an iron condor suggested from 11:30 each trading day, on the nearest expiry (expiry day included). It closes itself at a 1× credit stop, a 50% profit target, or 15:15 IST at the latest. Risk is capped at 2% of the account."
         caution="The draft plan for this rule is not approved yet, and a same-day trade has to beat two spreads and fees. Expect it to lose money more often than not until the data says otherwise."
