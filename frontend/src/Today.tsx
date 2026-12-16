@@ -120,7 +120,7 @@ export default function Today({ health, readOnly = false }: { health: Health | n
         <Stat label="Open positions" value={String(open.length)} sub={s ? `${s.lots} lots per trade` : undefined} />
       </section>
 
-      <LivePosition snap={position.data} count={open.length} nextCheck={nextEntryCheck()} />
+      <LivePosition readOnly={readOnly} snap={position.data} count={open.length} nextCheck={nextEntryCheck()} />
 
       <Card title="Latest decisions" actions={readOnly ? undefined : <a className="button" href="#auto">Full timeline</a>}>
         {(events.data?.events.length ?? 0) === 0 ? (
