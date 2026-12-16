@@ -232,7 +232,9 @@ export default function Trades({
   journal,
   onCreated,
   onJournalsChanged,
+  readOnly = false,
 }: {
+  readOnly?: boolean;
   journal: Journal | null;
   onCreated: (id: string) => void;
   onJournalsChanged: () => void;
@@ -249,8 +251,8 @@ export default function Trades({
   if (!journal) {
     return (
       <>
-        <Card title="Get started"><Empty>Create a journal to start logging paper trades.</Empty></Card>
-        <CreateJournal onCreated={onCreated} />
+        <Card title="Get started"><Empty>{readOnly ? "No journals yet." : "Create a journal to start logging paper trades."}</Empty></Card>
+        {readOnly ? null : <CreateJournal onCreated={onCreated} />}
       </>
     );
   }
@@ -289,7 +291,7 @@ export default function Trades({
 
       <Card
         title={`Open trades (${open.length})`}
-        actions={<button onClick={() => setShowLog((v) => !v)}>{showLog ? "Hide form" : "Log a trade"}</button>}
+        actions={readOnly ? undefined : <button onClick={() => setShowLog((v) => !v)}>{showLog ? "Hide form" : "Log a trade"}</button>}
       >
         <ErrorText error={trades.error ?? rowError} />
         {monitor.error && open.length > 0 ? <div className="note">Exit monitor unavailable: {monitor.error}</div> : null}
@@ -302,7 +304,7 @@ export default function Trades({
         {open.length === 0 ? <Empty>No open trades.</Empty> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Trade</th><th>Strategy</th><th>Legs</th><th>Entry</th><th>Credit / lots</th><th>Live (Kite)</th><th>ML exit view (BS estimate)</th><th /></tr></thead>
+              <thead><tr><th>Trade</th><th>Strategy</th><th>Legs</th><th>Entry</th><th>Credit / lots</th><th>Live (Kite)</th><th>ML exit view (BS estimate)</th>{readOnly ? null : <th />}</tr></thead>
               <tbody>
                 {open.map((t) => {
                   const r = recFor(t.trade_id);
@@ -336,10 +338,12 @@ export default function Trades({
                             </>
                           ) : <span className="muted">{monitor.loading ? "…" : "–"}</span>}
                         </td>
-                        <td>
-                          <button onClick={() => setClosing(closing === t.trade_id ? null : t.trade_id)}>Close</button>{" "}
-                          <button className="danger" onClick={() => remove(t)} aria-label={`Delete ${t.trade_id}`}>Delete</button>
-                        </td>
+                        {readOnly ? null : (
+                          <td>
+                            <button onClick={() => setClosing(closing === t.trade_id ? null : t.trade_id)}>Close</button>{" "}
+                            <button className="danger" onClick={() => remove(t)} aria-label={`Delete ${t.trade_id}`}>Delete</button>
+                          </td>
+                        )}
                       </tr>
                       {closing === t.trade_id ? (
                         <tr key={`${t.trade_id}-close`}><td colSpan={8}>
@@ -355,11 +359,11 @@ export default function Trades({
         )}
       </Card>
 
-      {showLog ? <LogTrade journal={journal} onSaved={() => { setShowLog(false); refresh(); }} /> : null}
+      {showLog && !readOnly ? <LogTrade journal={journal} onSaved={() => { setShowLog(false); refresh(); }} /> : null}
 
       <Card
         title={`Closed trades (${closed.length})`}
-        actions={<a href={`/api/export/trades.csv?${jq}`} download>Export CSV</a>}
+        actions={readOnly ? undefined : <a href={`/api/export/trades.csv?${jq}`} download>Export CSV</a>}
       >
         {closed.length === 0 ? <Empty>No closed trades yet.</Empty> : (
           <div className="table-wrap">
@@ -382,7 +386,7 @@ export default function Trades({
         )}
       </Card>
 
-      <CreateJournal onCreated={onCreated} />
+      {readOnly ? null : <CreateJournal onCreated={onCreated} />}
       <Card title="Journal">
         <Row k="Id">{journal.journal_id}</Row>
         <Row k="Created">{journal.created_at.replace("T", " ")}</Row>

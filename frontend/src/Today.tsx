@@ -50,7 +50,7 @@ function attention(
   return out;
 }
 
-export default function Today({ health }: { health: Health | null }) {
+export default function Today({ health, readOnly = false }: { health: Health | null; readOnly?: boolean }) {
   const status = useApi<AutoStatus>("/api/auto/status", 30000);
   const events = useApi<{ events: AutoEvent[] }>("/api/auto/events?limit=6", 30000);
   const account = useApi<AccountStatus>("/api/status?journal_id=AUTO", 60000);
@@ -93,7 +93,7 @@ export default function Today({ health }: { health: Health | null }) {
               <li key={i.text} className={i.level}>
                 <span className={`dot ${i.level}`} />
                 <span>{i.text}</span>
-                {i.to ? <a className="attn-link" href={`#${i.to}`}>{i.action ?? "Open"}</a> : null}
+                {i.to && !readOnly ? <a className="attn-link" href={`#${i.to}`}>{i.action ?? "Open"}</a> : null}
               </li>
             ))}
           </ul>
@@ -122,7 +122,7 @@ export default function Today({ health }: { health: Health | null }) {
 
       <LivePosition snap={position.data} count={open.length} nextCheck={nextEntryCheck()} />
 
-      <Card title="Latest decisions" actions={<a className="button" href="#auto">Full timeline</a>}>
+      <Card title="Latest decisions" actions={readOnly ? undefined : <a className="button" href="#auto">Full timeline</a>}>
         {(events.data?.events.length ?? 0) === 0 ? (
           <Empty>No decisions yet.</Empty>
         ) : (
@@ -138,7 +138,7 @@ export default function Today({ health }: { health: Health | null }) {
         )}
       </Card>
 
-      <Card title="Is the strategy working?" actions={<a className="button" href="#evidence">Evidence</a>}>
+      <Card title="Is the strategy working?" actions={readOnly ? undefined : <a className="button" href="#evidence">Evidence</a>}>
         <Row k="Closed auto trades">{a?.closed_trades ?? "–"}</Row>
         <p className="note" style={{ marginBottom: 0 }}>
           A handful of trades cannot show an edge either way. The Evidence tab compares your results with the backtests and says when there is enough data to judge.

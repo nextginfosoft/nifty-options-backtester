@@ -33,7 +33,7 @@ function TrackCard({ title, track }: { title: string; track: Track }) {
   );
 }
 
-function DataCard({ health, onRefreshed }: { health: Health | null; onRefreshed: () => void }) {
+function DataCard({ health, onRefreshed, readOnly }: { health: Health | null; onRefreshed: () => void; readOnly: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<RefreshResult | null>(null);
@@ -55,7 +55,7 @@ function DataCard({ health, onRefreshed }: { health: Health | null; onRefreshed:
   return (
     <Card
       title="Market data"
-      actions={<button onClick={refresh} disabled={busy || health?.state === "loading"}>{busy ? "Refreshing…" : "Refresh data"}</button>}
+      actions={readOnly ? undefined : <button onClick={refresh} disabled={busy || health?.state === "loading"}>{busy ? "Refreshing…" : "Refresh data"}</button>}
     >
       <Row k="Data as of (last completed session)">{health?.data_as_of ?? "–"}</Row>
       <Row k="Last refresh">
@@ -77,7 +77,7 @@ function DataCard({ health, onRefreshed }: { health: Health | null; onRefreshed:
   );
 }
 
-export default function Dashboard({ journalId, health }: { journalId: string; health: Health | null }) {
+export default function Dashboard({ journalId, health, readOnly = false }: { journalId: string; health: Health | null; readOnly?: boolean }) {
   const q = journalId ? `?journal_id=${encodeURIComponent(journalId)}` : "";
   const status = useApi<AccountStatus>(`/api/status${q}`, 60000);
   const signal = useApi<Signal>("/api/signal", 60000);
@@ -103,7 +103,7 @@ export default function Dashboard({ journalId, health }: { journalId: string; he
         </Banner>
       ) : null}
 
-      <DataCard health={health} onRefreshed={() => { status.reload(); signal.reload(); }} />
+      <DataCard readOnly={readOnly} health={health} onRefreshed={() => { status.reload(); signal.reload(); }} />
 
       <section className="stats">
         <Stat label="Nifty spot" value={num(s?.spot_now)} sub={s?.market_date ? `as of ${s.market_date.slice(0, 10)}` : "waiting for data"} />

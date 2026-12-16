@@ -1,7 +1,7 @@
 """Single-user session auth for the dashboard.
 
 Login exchanges the shared password for an HMAC-signed, expiring cookie. An optional second
-password (VIEWER_PASSWORD) gives a read-only cookie that can fetch only the Suggestions screen's data. Every
+password (VIEWER_PASSWORD) gives a read-only cookie that can fetch only the data of the Today, Suggestions, Trades and Market screens. Every
 API route except /api/health and /api/auth/* requires that cookie. Browser
 state-changing requests must also send ``X-Requested-With: dashboard`` (a simple
 CSRF guard on top of SameSite=Lax cookies).
@@ -45,10 +45,17 @@ def _sign(secret: str, payload: str) -> str:
 
 
 ADMIN, VIEWER = "admin", "viewer"
-# The only requests a viewer may make: reading the two suggestion tracks and the live P&L of their own journals.
-VIEWER_PATHS = re.compile(r"^/api/suggest/(weekly|intraday)$")
-VIEWER_LIVE_PATH = "/api/trades/live"
-VIEWER_JOURNALS = {"SUGW", "SUGI"}
+# The only requests a viewer may make: GETs that feed the Today, Suggestions, Trades and Market screens. Nothing that
+# changes state, no settings or credentials, no exports, no previews that compute on demand.
+VIEWER_PATHS = re.compile(
+    r"^/api/("
+    r"suggest/(weekly|intraday)"
+    r"|status|signal|monitor|journals"
+    r"|trades|trades/live"
+    r"|auto/(status|events|alerts|backup|position|position/history)"
+    r"|broker/(status|live)"
+    r")$"
+)
 
 
 def make_token(secret: str, hours: float, now: Optional[float] = None, role: str = ADMIN) -> str:
@@ -86,9 +93,7 @@ def _viewer_allowed(request: Request) -> bool:
     if request.method != "GET":
         return False
     path = request.url.path
-    if VIEWER_PATHS.match(path):
-        return True
-    return path == VIEWER_LIVE_PATH and request.query_params.get("journal_id") in VIEWER_JOURNALS
+    return bool(VIEWER_PATHS.match(path))
 
 
 def request_role(request: Request) -> Optional[str]:
@@ -115,7 +120,7 @@ def require_auth(request: Request) -> None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     request.state.role = role
     if role == VIEWER and not _viewer_allowed(request):
-        raise HTTPException(status_code=403, detail="This account is read-only and can only view suggestions")
+        raise HTTPException(status_code=403, detail="This account is read-only and can only view the Today, Suggestions, Trades and Market screens")
     if request.method not in SAFE_METHODS and request.headers.get(CSRF_HEADER) != CSRF_VALUE:
         raise HTTPException(status_code=403, detail="Missing CSRF header")
 
