@@ -99,7 +99,7 @@ const VIEWER_TABS: Tab[] = ["today", "suggest", "trades", "dashboard"];
 function Shell({ onLogout, readOnly = false }: { onLogout: () => void; readOnly?: boolean }) {
   const [tab, setTab] = useState<Tab>(() => allowed(tabFromHash(), readOnly));
   const [moreOpen, setMoreOpen] = useState(false);
-  const [journalId, setJournalId] = useState<string>(() => readStored("journal"));
+  const [journalId, setJournalId] = useState<string>(() => (readOnly ? "" : readStored("journal"))); // a viewer always starts on the auto trader
 
   const journals = useApi<{ journals: Journal[] }>("/api/journals");
   const health = useApi<Health>("/api/health", 10000);
@@ -126,13 +126,13 @@ function Shell({ onLogout, readOnly = false }: { onLogout: () => void; readOnly?
 
   // Fall back to the first journal when the stored one no longer exists.
   useEffect(() => {
-    if (journals.data && !current && list.length > 0) setJournalId(list[0].journal_id);
+    if (journals.data && !current && list.length > 0) setJournalId((list.find((j) => j.journal_id === "AUTO") ?? list[0]).journal_id);
   }, [journals.data, current, list]);
 
   const select = useCallback((id: string) => {
     setJournalId(id);
-    writeStored("journal", id);
-  }, []);
+    if (!readOnly) writeStored("journal", id);
+  }, [readOnly]);
 
   const go = (t: Tab) => {
     window.location.hash = t;
